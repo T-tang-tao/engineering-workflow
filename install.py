@@ -1,40 +1,101 @@
 #!/usr/bin/env python3
-"""Explicit, additive project installation; never overwrite different files."""
-import argparse, shutil, sys
+"""Explicit project installation with opt-in, hash-checked upgrades."""
+import argparse, hashlib, json, os, re, sys, tempfile
 from pathlib import Path
 from eng import git, WorkflowError
 SRC=Path(__file__).resolve().parent
 FILES=('eng.py','protocol.py','workflow.py','gate.py')
+MANIFEST='.engineering/install-manifest.json'
+CI_FILES=('.github/workflows/engineering-task-route.yml','.engineering/release-policy.json')
 
-def install(repo,ci=False):
-    root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
-    targets={root/'.engineering/bin'/name:SRC/name for name in FILES}
+
+def sources():
+    targets={f'.engineering/bin/{name}':SRC/name for name in FILES}
     for parent in ('.agents/skills','.claude/skills'):
-        targets[root/parent/'engineering-workflow/SKILL.md']=SRC/'skills/engineering-workflow/SKILL.md'
-    targets[root/'.engineering/README.md']=SRC/'PILOT-GUIDE.md'
-    targets[root/'.engineering/project.example.json']=SRC/'examples/project.json'
-    targets[root/'.engineering/AGENTS.fragment.md']=SRC/'templates/AGENTS.fragment.md'
-    if ci:
-        targets[root/'.github/workflows/engineering-task-route.yml']=SRC/'templates/task-route.yml'
-        targets[root/'.engineering/release-policy.json']=SRC/'templates/release-policy.json'
-    # Refuse symlink destinations, collisions and partial overwrite before writing.
-    for dest,source in targets.items():
-        for part in [dest,*dest.parents]:
-            if part==root: break
-            if part.is_symlink(): raise WorkflowError(f'Symlink target not allowed: {part}')
-        if dest.exists() and (not dest.is_file() or dest.read_bytes()!=source.read_bytes()):
-            raise WorkflowError(f'Existing file differs, merge manually: {dest}')
-    created=[]
-    for dest,source in targets.items():
-        if dest.exists(): continue
-        dest.parent.mkdir(parents=True,exist_ok=True)
-        with dest.open('xb') as f: f.write(source.read_bytes())
-        created.append(str(dest.relative_to(root)))
-    return {'root':str(root),'created':created,'note':'Review and commit installation; merge AGENTS fragment manually; no hooks or rules changed.'}
+        targets[f'{parent}/engineering-workflow/SKILL.md']=SRC/'skills/engineering-workflow/SKILL.md'
+    targets['.engineering/README.md']=SRC/'PILOT-GUIDE.md'
+    targets['.engineering/project.example.json']=SRC/'examples/project.json'
+    targets['.engineering/AGENTS.fragment.md']=SRC/'templates/AGENTS.fragment.md'
+    targets[CI_FILES[0]]=SRC/'templates/task-route.yml'
+    targets[CI_FILES[1]]=SRC/'templates/release-policy.json'
+    return targets
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_target(root,name):
+    dest=root/name
+    for part in [dest,*dest.parents]:
+        if part==root: break
+        if part.is_symlink(): raise WorkflowError(f'Symlink target not allowed: {part}')
+        if part.exists() and not (part.is_file() if part==dest else part.is_dir()):
+            raise WorkflowError(f'Unexpected file type: {part}')
+    return dest.read_bytes() if dest.exists() else None
+
+
+def write_target(root,name,data,expected):
+    dest=root/name
+    if read_target(root,name)!=expected:
+        raise WorkflowError(f'File changed during installation: {name}')
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    if expected is None:
+        with dest.open('xb') as f: f.write(data)
+    else:
+        # Replace rather than modifying an existing inode (including hard links).
+        fd,path=tempfile.mkstemp(dir=dest.parent); tmp=Path(path)
+        try:
+            with os.fdopen(fd,'wb') as f: f.write(data)
+            tmp.chmod(dest.stat().st_mode & 0o777)
+            if read_target(root,name)!=expected:
+                raise WorkflowError(f'File changed during installation: {name}')
+            os.replace(tmp,dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def install(repo,ci=False,*,upgrade=False,dry_run=False):
+    root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
+    all_targets=sources()
+    old_manifest=read_target(root,MANIFEST)
+    owned={}
+    if old_manifest is not None:
+        try:
+            manifest=json.loads(old_manifest)
+            owned=manifest['files']
+            if manifest['schema']!=1 or not isinstance(owned,dict) or any(
+                name not in all_targets or not isinstance(value,str) or
+                re.fullmatch(r'[0-9a-f]{64}',value) is None for name,value in owned.items()
+            ): raise ValueError('invalid manifest')
+        except (ValueError,TypeError,KeyError) as e:
+            raise WorkflowError('Invalid installation manifest; repair manually') from e
+    targets={name:source for name,source in all_targets.items() if ci or name not in CI_FILES}
+    changes=[]; created=[]; updated=[]; unmanaged=[]
+    for name,source in targets.items():
+        data=source.read_bytes(); current=read_target(root,name)
+        if name in owned and (current is None or digest(current)!=owned[name]):
+            raise WorkflowError(f'Managed file missing or modified; resolve manually: {name}')
+        if current is None:
+            changes.append((name,data,None)); created.append(name); owned[name]=digest(data)
+        elif current!=data:
+            if not upgrade or name not in owned:
+                raise WorkflowError(f'Existing file differs, merge manually: {name}')
+            changes.append((name,data,current)); updated.append(name); owned[name]=digest(data)
+        elif name not in owned:
+            # Identical pre-existing files are not evidence of installer ownership.
+            unmanaged.append(name)
+    new_manifest=(json.dumps({'schema':1,'files':owned},sort_keys=True,indent=2)+'\n').encode()
+    if not dry_run:
+        for name,data,expected in changes: write_target(root,name,data,expected)
+        if new_manifest!=old_manifest: write_target(root,MANIFEST,new_manifest,old_manifest)
+    return {'root':str(root),'created':created,'updated':updated,'unmanaged':unmanaged,'dry_run':dry_run,
+            'note':'Review and commit installation; merge AGENTS fragment manually; no hooks or rules changed.'}
+
 
 def main():
-    import json
-    p=argparse.ArgumentParser(); p.add_argument('--repo',required=True); p.add_argument('--with-ci',action='store_true'); a=p.parse_args()
-    try: print(json.dumps(install(a.repo,a.with_ci),indent=2)); return 0
+    p=argparse.ArgumentParser(); p.add_argument('--repo',required=True); p.add_argument('--with-ci',action='store_true')
+    p.add_argument('--upgrade',action='store_true'); p.add_argument('--dry-run',action='store_true'); a=p.parse_args()
+    try: print(json.dumps(install(a.repo,a.with_ci,upgrade=a.upgrade,dry_run=a.dry_run),indent=2)); return 0
     except (WorkflowError,OSError) as e: print(e,file=sys.stderr); return 1
 if __name__=='__main__': sys.exit(main())
