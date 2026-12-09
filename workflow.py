@@ -155,6 +155,51 @@ def create_issue(repo,title,body,version,slug,kind):
     except (WorkflowError,ValueError,KeyError) as e: raise WorkflowError(f'Issue created at {url}; repair via register-issue, do not recreate: {e}') from e
     return result
 
+def promote_local(repo, issue, version, claim_sha, expected_head, path):
+    """Copy an explicitly reviewed experiment HEAD to a new claimed task worktree.
+
+    The experiment ref, files and original checkout are retained. Publication
+    remains a separate explicit atomic operation. No remote ref is written here.
+    """
+    if not isinstance(expected_head,str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',expected_head):
+        raise WorkflowError('Full experiment HEAD SHA required')
+    plan=current_claim(repo,issue,claim_sha)
+    if plan['version']!=version:
+        raise WorkflowError('Explicit version differs from registered task')
+    source=git(repo,'branch','--show-current')
+    if not re.fullmatch(r'experiment/local-[0-9a-f]{12}-[a-z0-9]+(?:-[a-z0-9]+)*',source):
+        raise WorkflowError('Run promotion from a local experiment worktree')
+    def check_source():
+        if git(repo,'branch','--show-current')!=source or git(repo,'rev-parse','HEAD')!=expected_head:
+            raise WorkflowError('Experiment HEAD changed; review before promotion')
+        if git(repo,'status','--porcelain','--untracked-files=all'):
+            raise WorkflowError('Commit or preserve all experiment changes first')
+    check_source()
+    path=Path(path).resolve()
+    if path.exists():
+        raise WorkflowError('Workspace path already exists; refusing overwrite')
+    task_ref='refs/heads/'+plan['branch']
+    if remote_sha(repo,task_ref) or plan['record'].get('published') or plan['record'].get('handoff'):
+        raise WorkflowError('Existing formal task checkpoint; resume or reconcile instead')
+    base_ref='refs/heads/'+plan['base']; base=remote_sha(repo,base_ref)
+    if not base:
+        raise WorkflowError('Version base missing')
+    fetch_commit(repo,base_ref,base)
+    if not is_ancestor(repo,base,expected_head):
+        raise WorkflowError('Experiment must contain current version HEAD; reconcile explicitly')
+    check_source()
+    if (remote_sha(repo,base_ref)!=base or remote_sha(repo,task_ref) is not None or
+            remote_sha(repo,claim_ref(issue))!=claim_sha):
+        raise WorkflowError('Promotion snapshot changed; inspect and retry')
+    git(repo,'worktree','add','-b',plan['branch'],str(path),expected_head)
+    # A completed local creation is never rolled back over another executor.
+    if (remote_sha(repo,claim_ref(issue))!=claim_sha or remote_sha(repo,task_ref) is not None or
+            remote_sha(repo,base_ref)!=base):
+        raise WorkflowError('Worktree created but remote snapshot changed; preserve and inspect before publishing')
+    return {'task':str(issue),'version':version,'branch':plan['branch'],'base':plan['base'],
+            'workspace':str(path),'head_sha':expected_head,'experiment':source,
+            'claim_sha':claim_sha,'published':False}
+
 def open_pr(repo,issue,claim_sha,title,body):
     plan=current_claim(repo,issue,claim_sha)
     head=remote_sha(repo,'refs/heads/'+plan['branch'])
