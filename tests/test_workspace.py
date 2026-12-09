@@ -203,6 +203,52 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(runtime_status(self.repo,'main')['foreground_lock'],'idle')
         self.assertEqual(run_runtime(self.repo,'main',[],[sys.executable,'-c','pass'],timeout=5),0)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_unlimited_foreground_interrupt_cleans_process_group(self):
+        import signal
+        import time
+        from workspace import __file__ as workspace_script
+
+        ready = self.root / 'child-ready'
+        stopped = self.root / 'child-stopped'
+        child_code = (
+            "import pathlib, signal, sys, time\\n"
+            "def stop(*_):\\n"
+            "    pathlib.Path(sys.argv[2]).touch()\\n"
+            "    raise SystemExit(0)\\n"
+            "signal.signal(signal.SIGTERM, stop)\\n"
+            "pathlib.Path(sys.argv[1]).touch()\\n"
+            "time.sleep(60)\\n"
+        )
+        # A separate runner receives SIGINT; its child must receive SIGTERM
+        # even though the caller did not supply --timeout.
+        runner = subprocess.Popen(
+            [sys.executable, workspace_script, '--repo', str(self.repo),
+             '--branch', 'main', '--runtime', '--run', sys.executable,
+             '-c', child_code, str(ready), str(stopped)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True)
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and runner.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(ready.exists(), 'child never became ready')
+            self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'busy')
+            runner.send_signal(signal.SIGINT)
+            stdout, stderr = runner.communicate(timeout=10)
+            self.assertEqual(runner.returncode, 130, (stdout, stderr))
+            self.assertTrue(stopped.exists(), 'child did not receive termination')
+            self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'idle')
+            self.assertEqual(run_runtime(self.repo, 'main', [], [sys.executable, '-c', 'pass']), 0)
+        finally:
+            if runner.poll() is None:
+                runner.send_signal(signal.SIGINT)
+                try:
+                    runner.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    runner.kill()
+                    runner.communicate(timeout=65)
+
     def test_invalid_timeout_does_not_initialize_runtime(self):
         for timeout in (0,-1,float('inf'),float('nan')):
             with self.assertRaisesRegex(WorkspaceError,'positive and finite'):
