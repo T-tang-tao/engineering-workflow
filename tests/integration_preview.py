@@ -55,6 +55,29 @@ def main():
                     if hashlib.sha256(archive.read(name)).hexdigest()!=digest:
                         raise RuntimeError('Bundle file checksum mismatch: '+name)
                 archive.extractall(distribution)
+            # Exercise upgrade from the actual version baseline, not a fabricated old file.
+            legacy=Path(tmp)/'legacy'
+            git(ROOT,'worktree','add','--detach',str(legacy),base)
+            try:
+                project=Path(tmp)/'upgrade-project'
+                project.mkdir()
+                git(project,'init','-q')
+                subprocess.run([sys.executable,str(legacy/'install.py'),'--repo',str(project)],check=True)
+                sentinel=project/'unmanaged.txt'
+                sentinel.write_text('preserve project data')
+                installer=[sys.executable,str(distribution/'install.py'),'--repo',str(project)]
+                subprocess.run([*installer,'--upgrade','--dry-run'],check=True)
+                subprocess.run([*installer,'--upgrade'],check=True)
+                upgraded=json.loads((project/'.engineering/install-manifest.json').read_text())['files']
+                for name,digest in upgraded.items():
+                    if hashlib.sha256((project/name).read_bytes()).hexdigest()!=digest:
+                        raise RuntimeError('Upgrade manifest mismatch: '+name)
+                subprocess.run([*installer,'--upgrade'],check=True)
+                subprocess.run([*installer,'--uninstall'],check=True)
+                if sentinel.read_text()!='preserve project data' or any((project/name).exists() for name in upgraded):
+                    raise RuntimeError('Upgrade/uninstall did not preserve ownership boundary')
+            finally:
+                git(ROOT,'worktree','remove','--force',str(legacy))
             project=Path(tmp)/'installed-project'
             project.mkdir()
             git(project,'init','-q')
