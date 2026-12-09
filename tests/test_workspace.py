@@ -1,10 +1,12 @@
 import socket
+import sys
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from workspace import WorkspaceError, inspect_workspace, parse_worktrees, plan_runtime
+from workspace import WorkspaceError, inspect_workspace, parse_worktrees, plan_runtime, run_runtime
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -102,6 +104,45 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, 'symlink'):
             plan_runtime(self.repo, 'main')
         self.assertEqual((target / 'keep').read_text(), 'untouched')
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_foreground_runtime_env_exit_and_reuse(self):
+        path = self.add_worktree()
+        code = ("import os, pathlib, sys; "
+                "assert pathlib.Path.cwd() == pathlib.Path(sys.argv[1]); "
+                "assert pathlib.Path(os.environ['EW_RUNTIME_DIR']).is_dir(); "
+                "assert pathlib.Path(os.environ['EW_DATABASE_PATH']).parent == "
+                "pathlib.Path(os.environ['EW_RUNTIME_DIR']); sys.exit(7)")
+        branch = 'feat/6-workspace'
+        self.assertEqual(run_runtime(self.repo, branch, [], [sys.executable, '-c', code,
+                                                            str(path.resolve())]), 7)
+        self.assertEqual(run_runtime(self.repo, branch, [], [sys.executable, '-c', 'pass']), 0)
+        self.assertTrue((Path(plan_runtime(self.repo, branch)['env']['EW_RUNTIME_DIR']) /
+                         'foreground.lock').is_file())
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_foreground_lock_conflict_preserves_existing_owner(self):
+        import fcntl
+        runtime = Path(plan_runtime(self.repo, 'main')['env']['EW_RUNTIME_DIR'])
+        runtime.mkdir()
+        lock = runtime / 'foreground.lock'
+        with lock.open('w') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(WorkspaceError, 'already has'):
+                run_runtime(self.repo, 'main', [], [sys.executable, '-c', 'raise SystemExit(99)'])
+        self.assertTrue(lock.is_file())
+        self.assertEqual(run_runtime(self.repo, 'main', [], [sys.executable, '-c', 'pass']), 0)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_foreground_lock_symlink_rejected(self):
+        runtime = Path(plan_runtime(self.repo, 'main')['env']['EW_RUNTIME_DIR'])
+        runtime.mkdir()
+        target = self.root / 'keep'
+        target.write_text('unchanged')
+        (runtime / 'foreground.lock').symlink_to(target)
+        with self.assertRaises(OSError):
+            run_runtime(self.repo, 'main', [], [sys.executable, '-c', 'pass'])
+        self.assertEqual(target.read_text(), 'unchanged')
 
     def test_invalid_branch_rejected(self):
         with self.assertRaises(WorkspaceError):

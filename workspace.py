@@ -1,4 +1,4 @@
-"""Read-only inspection of a trusted repository's existing Git worktrees."""
+"""Inspect worktrees and run explicitly selected foreground commands."""
 import argparse
 import hashlib
 import re
@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import stat
 from pathlib import Path
 
 
@@ -127,16 +128,65 @@ def plan_runtime(repo, branch, ports=()):
             'note': 'Read-only plan; ports are not reserved. Applications must explicitly consume these variables. No process, database or directory is created or deleted.'}
 
 
+def run_runtime(repo, branch, ports, command):
+    """Run an explicit foreground command under a cooperative workspace lock."""
+    if not command or not command[0]:
+        raise WorkspaceError('Expected a foreground command')
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise WorkspaceError('Runtime execution requires POSIX flock support') from exc
+    plan = plan_runtime(repo, branch, ports)
+    runtime = Path(plan['env']['EW_RUNTIME_DIR'])
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        lock = os.open('foreground.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW |
+                       os.O_NONBLOCK, 0o600, dir_fd=directory)
+        try:
+            info = os.fstat(lock)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                raise WorkspaceError('Runtime lock is not an owned regular file')
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise WorkspaceError('Workspace already has a foreground runtime') from exc
+            current = plan_runtime(repo, branch, ports)
+            if current != plan:
+                raise WorkspaceError('Runtime plan changed before startup; retry')
+            directory_stat = os.fstat(directory)
+            path_stat = runtime.stat(follow_symlinks=False)
+            if (directory_stat.st_dev, directory_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+                raise WorkspaceError('Runtime directory changed before startup')
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith('EW_PORT_')}
+            env.update(plan['env'])
+            result = subprocess.run(command, cwd=plan['workspace'], env=env,
+                                    shell=False, pass_fds=(lock,), check=False)
+            return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        finally:
+            # Do not unlink the persistent lock file, which could split lock ownership.
+            os.close(lock)
+    finally:
+        os.close(directory)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', default='.')
     parser.add_argument('--branch', required=True)
     parser.add_argument('--runtime', action='store_true', help='Plan isolated local runtime paths')
     parser.add_argument('--port', action='append', default=[], metavar='NAME=NUMBER')
+    parser.add_argument('--run', nargs=argparse.REMAINDER, metavar='COMMAND',
+                        help='Run a trusted foreground command; this option must be last')
     args = parser.parse_args()
+    if args.run is not None and not args.runtime:
+        parser.error('--run requires --runtime')
     if args.port and not args.runtime:
         parser.error('--port requires --runtime')
     try:
+        if args.run is not None:
+            return run_runtime(args.repo, args.branch, args.port, args.run)
         result = (plan_runtime(args.repo, args.branch, args.port) if args.runtime
                   else inspect_workspace(args.repo, args.branch))
         print(json.dumps(result, indent=2))
