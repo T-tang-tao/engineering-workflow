@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 from test_eng import Integration as BaseFixture
 from eng import claim, release, resolve, start, git, WorkflowError, remote_sha, claim_ref
-from protocol import handoff, cas_push
+from protocol import handoff, cas_push, recover_claim
 from workflow import publish, claim_status
 
 class ClaimSafety(BaseFixture):
@@ -63,6 +63,37 @@ class ClaimSafety(BaseFixture):
                 handoff(w,101,p['claim_sha'],'machine-b','resume')
         self.assertEqual(claim_status(self.b,101)['record']['owner'],'machine-b')
         self.assertNotEqual(remote_sha(self.b,task_ref),p['head_sha'])
+
+    def test_recover_from_other_clone_preserves_checkpoint(self):
+        plan,w,p=self.published()
+        (w/'unpublished.txt').write_text('retain on old host')
+        h=recover_claim(self.b,101,p['claim_sha'],p['head_sha'],'machine-b',
+                        'old executor stopped',confirmed=True)
+        self.assertEqual(h['published']['head'],p['head_sha'])
+        self.assertEqual(h['handoff']['kind'],'operator-recovery')
+        self.assertEqual(git(self.b,'show','-s','--format=%P',h['claim_sha']),p['claim_sha'])
+        restored=start(self.b,plan,self.root/'restored',h['claim_sha'])
+        self.assertEqual(restored['start_sha'],p['head_sha'])
+        self.assertTrue((w/'unpublished.txt').exists())
+        with self.assertRaises(WorkflowError):
+            publish(w,101,p['claim_sha'])
+
+    def test_recovery_requires_explicit_confirmation_and_exact_checkpoint(self):
+        plan,w,p=self.published()
+        for marker,head,confirmed in [(p['claim_sha'],p['head_sha'],False),
+                                      ('0'*40,p['head_sha'],True),
+                                      (p['claim_sha'],'0'*40,True)]:
+            with self.assertRaises(WorkflowError):
+                recover_claim(self.b,101,marker,head,'machine-b','stopped',confirmed=confirmed)
+        self.assertEqual(claim_status(self.b,101)['claim_sha'],p['claim_sha'])
+
+    def test_recovery_rejects_out_of_band_remote_change(self):
+        plan,w,p=self.published()
+        git(w,'commit','--allow-empty','-m','fix: out of band')
+        git(w,'push','origin','HEAD:refs/heads/'+plan['branch'])
+        with self.assertRaisesRegex(WorkflowError,'Remote task differs'):
+            recover_claim(self.b,101,p['claim_sha'],p['head_sha'],'machine-b','stopped',confirmed=True)
+        self.assertEqual(claim_status(self.b,101)['claim_sha'],p['claim_sha'])
 
 for name in dir(BaseFixture):
     if name.startswith('test_'): setattr(ClaimSafety,name,None)

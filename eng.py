@@ -150,6 +150,7 @@ def main():
     a=sub.add_parser('validate-pr'); a.add_argument('--issue',required=True); a.add_argument('--head',required=True); a.add_argument('--base',required=True); a.add_argument('--claim-sha',required=True)
     a=sub.add_parser('version-create'); a.add_argument('--version',required=True); a.add_argument('--source',required=True); a.add_argument('--branch')
     a=sub.add_parser('version-verify'); a.add_argument('--version',required=True)
+    a=sub.add_parser('recover-claim'); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--checkpoint',required=True); a.add_argument('--recipient',required=True); a.add_argument('--notes',required=True); a.add_argument('--confirm-stopped-and-unpublished-loss',action='store_true',required=True)
     a=sub.add_parser('status'); a.add_argument('--issue',required=True)
     for name in ('resume','publish','pr-open'):
         a=sub.add_parser(name); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True)
@@ -177,6 +178,9 @@ def main():
             result=verify_version(r,args.version)
             if not result['all_integrated']:
                 print(json.dumps(result,ensure_ascii=False,indent=2)); return 1
+        elif args.cmd=='recover-claim':
+            from protocol import recover_claim
+            result=recover_claim(r,args.issue,args.claim_sha,args.checkpoint,args.recipient,args.notes,confirmed=args.confirm_stopped_and_unpublished_loss)
         elif args.cmd=='status': result=claim_status(r,args.issue)
         elif args.cmd=='resume': result=resume(r,args.issue,args.claim_sha)
         elif args.cmd=='publish': result=publish(r,args.issue,args.claim_sha)
