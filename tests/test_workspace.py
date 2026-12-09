@@ -134,6 +134,31 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(run_runtime(self.repo, 'main', [], [sys.executable, '-c', 'pass']), 0)
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_foreground_lock_replacement_before_spawn_rejected(self):
+        from unittest.mock import patch
+        runtime = Path(plan_runtime(self.repo, 'main')['env']['EW_RUNTIME_DIR'])
+        lock_path = runtime / 'foreground.lock'
+        calls = 0
+
+        def replace_after_acquisition(*args, **kwargs):
+            nonlocal calls
+            result = plan_runtime(*args, **kwargs)
+            calls += 1
+            if calls == 2:
+                lock_path.rename(runtime / 'displaced.lock')
+                lock_path.write_text('replacement')
+            return result
+
+        marker = self.root / 'unexpected-child'
+        code = 'from pathlib import Path; import sys; Path(sys.argv[1]).touch()'
+        with patch('workspace.plan_runtime', side_effect=replace_after_acquisition):
+            with self.assertRaisesRegex(WorkspaceError, 'Runtime lock changed'):
+                run_runtime(self.repo, 'main', [], [sys.executable, '-c', code, str(marker)])
+        self.assertFalse(marker.exists())
+        self.assertEqual(lock_path.read_text(), 'replacement')
+        self.assertTrue((runtime / 'displaced.lock').is_file())
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
     def test_foreground_lock_symlink_rejected(self):
         runtime = Path(plan_runtime(self.repo, 'main')['env']['EW_RUNTIME_DIR'])
         runtime.mkdir()
