@@ -212,13 +212,13 @@ class WorkspaceTests(unittest.TestCase):
         ready = self.root / 'child-ready'
         stopped = self.root / 'child-stopped'
         child_code = (
-            "import pathlib, signal, sys, time\\n"
-            "def stop(*_):\\n"
-            "    pathlib.Path(sys.argv[2]).touch()\\n"
-            "    raise SystemExit(0)\\n"
-            "signal.signal(signal.SIGTERM, stop)\\n"
-            "pathlib.Path(sys.argv[1]).touch()\\n"
-            "time.sleep(60)\\n"
+            "import pathlib, signal, sys, time\n"
+            "def stop(*_):\n"
+            "    pathlib.Path(sys.argv[2]).touch()\n"
+            "    raise SystemExit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "pathlib.Path(sys.argv[1]).touch()\n"
+            "time.sleep(60)\n"
         )
         # A separate runner receives SIGINT; its child must receive SIGTERM
         # even though the caller did not supply --timeout.
@@ -232,6 +232,8 @@ class WorkspaceTests(unittest.TestCase):
             deadline = time.monotonic() + 10
             while not ready.exists() and runner.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.02)
+            if runner.poll() is not None:
+                self.fail(f'runner exited before readiness: {runner.communicate()}')
             self.assertTrue(ready.exists(), 'child never became ready')
             self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'busy')
             runner.send_signal(signal.SIGINT)
@@ -248,6 +250,8 @@ class WorkspaceTests(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     runner.kill()
                     runner.communicate(timeout=65)
+            runner.stdout.close()
+            runner.stderr.close()
 
     def test_invalid_timeout_does_not_initialize_runtime(self):
         for timeout in (0,-1,float('inf'),float('nan')):
