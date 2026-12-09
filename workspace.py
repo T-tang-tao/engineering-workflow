@@ -246,11 +246,9 @@ def run_runtime(repo, branch, ports, command, timeout=None):
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('EW_PORT_')}
             env.update(plan['env'])
-            if timeout is None:
-                result = subprocess.run(command, cwd=plan['workspace'], env=env,
-                                        shell=False, pass_fds=(lock,), check=False).returncode
-            else:
-                result = _wait_command(command, plan['workspace'], env, lock, timeout)
+            # Even an unlimited foreground run must own its process group:
+            # Ctrl-C should cancel its descendants rather than orphan them.
+            result = _wait_command(command, plan['workspace'], env, lock, timeout)
             return result if result >= 0 else 128 - result
         finally:
             # Do not unlink the persistent lock file, which could split lock ownership.
