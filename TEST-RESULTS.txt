@@ -1,0 +1,9 @@
+Engineering Workflow 0.3 pilot baseline
+Local verification: 2026-12-09
+Command: python -m unittest discover -s tests -q
+Ran 40 tests in 13.151s
+OK
+
+Scope: local disposable Git remotes and independent clones, mock GitHub operations where noted by tests. Not a real multi-user GitHub or agent-host acceptance test.
+The 17 baseline source/document blobs match the tested local snapshot.
+Remote CI results are recorded separately by GitHub Actions.
