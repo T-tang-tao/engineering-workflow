@@ -30,6 +30,41 @@ class InstallLifecycle(unittest.TestCase):
             self.assertEqual(install.install(self.root,upgrade=True)['updated'],[])
         self.assertEqual(self.dest.read_text(),'updated\n')
 
+    def test_upgrade_requires_ci_opt_in_if_managed_gate_changed(self):
+        install.install(self.root,ci=True)
+        gate=install.CI_FILES[0]
+        replacement=Path(self.tmp.name)/'new-workflow'; replacement.write_text('new workflow\\n')
+        sources={**self.changed_sources(),gate:replacement}
+        before=self.dest.read_bytes(); gate_before=(self.root/gate).read_bytes()
+        manifest=self.root/install.MANIFEST; manifest_before=manifest.read_bytes()
+        with patch('install.sources',return_value=sources):
+            for dry in (True,False):
+                with self.assertRaisesRegex(WorkflowError,'Managed CI update required'):
+                    install.install(self.root,upgrade=True,dry_run=dry)
+            self.assertEqual(self.dest.read_bytes(),before)
+            self.assertEqual((self.root/gate).read_bytes(),gate_before)
+            self.assertEqual(manifest.read_bytes(),manifest_before)
+            preview=install.install(self.root,ci=True,upgrade=True,dry_run=True)
+            self.assertEqual(set(preview['updated']),{self.name,gate})
+            result=install.install(self.root,ci=True,upgrade=True)
+            self.assertEqual(set(result['updated']),{self.name,gate})
+        self.assertEqual((self.root/gate).read_bytes(),replacement.read_bytes())
+
+    def test_upgrade_blocks_modified_managed_ci_even_when_omitted(self):
+        install.install(self.root,ci=True)
+        gate=self.root/install.CI_FILES[0]; gate.write_text('custom workflow')
+        before=self.dest.read_bytes()
+        with patch('install.sources',return_value=self.changed_sources()):
+            with self.assertRaisesRegex(WorkflowError,'Managed CI file missing or modified'):
+                install.install(self.root,upgrade=True)
+        self.assertEqual(self.dest.read_bytes(),before)
+        self.assertEqual(gate.read_text(),'custom workflow')
+
+    def test_upgrade_without_ci_still_works_if_managed_ci_unchanged(self):
+        install.install(self.root,ci=True)
+        with patch('install.sources',return_value=self.changed_sources()):
+            self.assertEqual(install.install(self.root,upgrade=True)['updated'],[self.name])
+
     def test_modified_file_blocks_upgrade_before_other_changes(self):
         install.install(self.root); self.dest.write_text('user edits')
         with patch('install.sources',return_value=self.changed_sources()):

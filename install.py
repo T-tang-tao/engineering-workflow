@@ -77,6 +77,17 @@ def install(repo,ci=False,*,upgrade=False,dry_run=False):
     all_targets=sources()
     old_manifest,owned=load_manifest(root)
     targets={name:source for name,source in all_targets.items() if ci or name not in CI_FILES}
+    # CI templates and core CLI form one distribution. Do not silently leave
+    # an installed managed gate at a different revision during an upgrade.
+    if upgrade and not ci:
+        for name in CI_FILES:
+            if name not in owned:
+                continue
+            current=read_target(root,name)
+            if current is None or digest(current)!=owned[name]:
+                raise WorkflowError(f'Managed CI file missing or modified; resolve manually: {name}')
+            if current!=all_targets[name].read_bytes():
+                raise WorkflowError(f'Managed CI update required; retry with --upgrade --with-ci: {name}')
     changes=[]; created=[]; updated=[]; unmanaged=[]
     for name,source in targets.items():
         data=source.read_bytes(); current=read_target(root,name)
