@@ -234,6 +234,15 @@ def run_runtime(repo, branch, ports, command, timeout=None):
             path_stat = runtime.stat(follow_symlinks=False)
             if (directory_stat.st_dev, directory_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
                 raise WorkspaceError('Runtime directory changed before startup')
+            # Refuse a replaced or unlinked lock: the flock would otherwise
+            # protect a different inode from the one another runner can open.
+            live_lock = os.stat('foreground.lock', dir_fd=directory, follow_symlinks=False)
+            held_lock = os.fstat(lock)
+            if (held_lock.st_dev, held_lock.st_ino) != (live_lock.st_dev, live_lock.st_ino) or (
+                not stat.S_ISREG(live_lock.st_mode) or held_lock.st_nlink != 1 or
+                held_lock.st_uid != os.getuid()
+            ):
+                raise WorkspaceError('Runtime lock changed before startup')
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('EW_PORT_')}
             env.update(plan['env'])
