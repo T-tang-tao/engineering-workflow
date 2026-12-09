@@ -58,3 +58,60 @@ class InstallLifecycle(unittest.TestCase):
         install.install(self.root); self.dest.unlink()
         with self.assertRaises(WorkflowError): install.install(self.root,upgrade=True)
         self.assertFalse(self.dest.exists())
+
+    def test_uninstall_dry_run_and_idempotent(self):
+        install.install(self.root,ci=True)
+        manifest=self.root/install.MANIFEST
+        owned=json.loads(manifest.read_text())['files']
+        preview=install.uninstall(self.root,dry_run=True)
+        self.assertEqual(set(preview['removed']),set(owned))
+        self.assertTrue(manifest.exists())
+        self.assertTrue(all((self.root/name).exists() for name in owned))
+        result=install.uninstall(self.root)
+        self.assertEqual(set(result['removed']),set(owned))
+        self.assertFalse(manifest.exists())
+        self.assertTrue(all(not (self.root/name).exists() for name in owned))
+        self.assertTrue(self.dest.parent.is_dir())
+        self.assertEqual(install.uninstall(self.root)['removed'],[])
+        self.assertTrue(install.install(self.root)['created'])
+
+    def test_uninstall_preserves_unmanaged_files_and_git(self):
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(install.sources()[self.name].read_bytes())
+        install.install(self.root)
+        extra=self.root/'.engineering/user-notes.txt'; extra.write_text('keep')
+        agents=self.root/'AGENTS.md'; agents.write_text('user instructions')
+        install.uninstall(self.root)
+        self.assertTrue(self.dest.exists())
+        self.assertEqual(extra.read_text(),'keep')
+        self.assertEqual(agents.read_text(),'user instructions')
+        self.assertTrue((self.root/'.git').is_dir())
+
+    def test_uninstall_modified_file_blocks_all_removals(self):
+        install.install(self.root,ci=True); self.dest.write_text('user change')
+        manifest=self.root/install.MANIFEST; before=manifest.read_bytes()
+        with self.assertRaises(WorkflowError): install.uninstall(self.root)
+        self.assertEqual(self.dest.read_text(),'user change')
+        self.assertEqual(manifest.read_bytes(),before)
+        self.assertTrue(all((self.root/name).exists() for name in json.loads(before)['files']))
+
+    def test_uninstall_missing_managed_file_blocks_all_removals(self):
+        install.install(self.root); self.dest.unlink()
+        manifest=self.root/install.MANIFEST; before=manifest.read_bytes()
+        with self.assertRaises(WorkflowError): install.uninstall(self.root)
+        self.assertEqual(manifest.read_bytes(),before)
+        self.assertTrue(all((self.root/name).exists() for name in json.loads(before)['files'] if name!=self.name))
+
+    def test_uninstall_rejects_malformed_manifest_and_symlink(self):
+        install.install(self.root)
+        manifest=self.root/install.MANIFEST; before=manifest.read_bytes()
+        manifest.write_text(json.dumps({'schema':1,'files':{'../escape':'0'*64}}))
+        with self.assertRaises(WorkflowError): install.uninstall(self.root)
+        self.assertTrue(self.dest.exists())
+        manifest.write_bytes(before)
+        outside=Path(self.tmp.name)/'outside'; outside.write_bytes(self.dest.read_bytes())
+        self.dest.unlink(); self.dest.symlink_to(outside)
+        with self.assertRaises(WorkflowError): install.uninstall(self.root)
+        self.assertTrue(self.dest.is_symlink())
+        self.assertTrue(outside.exists())
+        self.assertEqual(manifest.read_bytes(),before)

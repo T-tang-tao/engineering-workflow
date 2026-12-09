@@ -55,21 +55,26 @@ def write_target(root,name,data,expected):
             tmp.unlink(missing_ok=True)
 
 
+def load_manifest(root):
+    raw=read_target(root,MANIFEST)
+    if raw is None:
+        return None,{}
+    try:
+        manifest=json.loads(raw)
+        owned=manifest['files']
+        if type(manifest['schema']) is not int or manifest['schema']!=1 or not isinstance(owned,dict) or any(
+            name not in sources() or not isinstance(value,str) or
+            re.fullmatch(r'[0-9a-f]{64}',value) is None for name,value in owned.items()
+        ): raise ValueError('invalid manifest')
+    except (ValueError,TypeError,KeyError) as e:
+        raise WorkflowError('Invalid installation manifest; repair manually') from e
+    return raw,owned
+
+
 def install(repo,ci=False,*,upgrade=False,dry_run=False):
     root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
     all_targets=sources()
-    old_manifest=read_target(root,MANIFEST)
-    owned={}
-    if old_manifest is not None:
-        try:
-            manifest=json.loads(old_manifest)
-            owned=manifest['files']
-            if manifest['schema']!=1 or not isinstance(owned,dict) or any(
-                name not in all_targets or not isinstance(value,str) or
-                re.fullmatch(r'[0-9a-f]{64}',value) is None for name,value in owned.items()
-            ): raise ValueError('invalid manifest')
-        except (ValueError,TypeError,KeyError) as e:
-            raise WorkflowError('Invalid installation manifest; repair manually') from e
+    old_manifest,owned=load_manifest(root)
     targets={name:source for name,source in all_targets.items() if ci or name not in CI_FILES}
     changes=[]; created=[]; updated=[]; unmanaged=[]
     for name,source in targets.items():
@@ -93,9 +98,45 @@ def install(repo,ci=False,*,upgrade=False,dry_run=False):
             'note':'Review and commit installation; merge AGENTS fragment manually; no hooks or rules changed.'}
 
 
+def uninstall(repo,*,dry_run=False):
+    """Remove only unchanged files explicitly owned by a valid manifest."""
+    root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
+    raw,owned=load_manifest(root)
+    if raw is None:
+        return {'root':str(root),'removed':[],'dry_run':dry_run,
+                'note':'No installation manifest; no files removed.'}
+    changes=[]
+    # Preflight every file before deleting anything. Never recursively remove
+    # directories, including empty ones; they may belong to the project.
+    for name,expected in sorted(owned.items()):
+        current=read_target(root,name)
+        if current is None or digest(current)!=expected:
+            raise WorkflowError(f'Managed file missing or modified; resolve manually: {name}')
+        changes.append((name,current))
+    if not dry_run:
+        if read_target(root,MANIFEST)!=raw:
+            raise WorkflowError('Installation manifest changed; inspect manually')
+        for name,current in changes:
+            if read_target(root,name)!=current:
+                raise WorkflowError(f'File changed during uninstall: {name}')
+            (root/name).unlink()
+        if read_target(root,MANIFEST)!=raw:
+            raise WorkflowError('Installation manifest changed; inspect manually')
+        (root/MANIFEST).unlink()
+    return {'root':str(root),'removed':[name for name,_ in changes],
+            'dry_run':dry_run,'note':'Directories, unmanaged files and Git state preserved. Review changes.'}
+
+
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--repo',required=True); p.add_argument('--with-ci',action='store_true')
-    p.add_argument('--upgrade',action='store_true'); p.add_argument('--dry-run',action='store_true'); a=p.parse_args()
-    try: print(json.dumps(install(a.repo,a.with_ci,upgrade=a.upgrade,dry_run=a.dry_run),indent=2)); return 0
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--upgrade',action='store_true')
+    mode.add_argument('--uninstall',action='store_true')
+    p.add_argument('--dry-run',action='store_true'); a=p.parse_args()
+    if a.uninstall and a.with_ci:
+        p.error('--with-ci cannot be used with --uninstall')
+    try:
+        result=uninstall(a.repo,dry_run=a.dry_run) if a.uninstall else install(a.repo,a.with_ci,upgrade=a.upgrade,dry_run=a.dry_run)
+        print(json.dumps(result,indent=2)); return 0
     except (WorkflowError,OSError) as e: print(e,file=sys.stderr); return 1
 if __name__=='__main__': sys.exit(main())
