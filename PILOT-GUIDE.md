@@ -1,0 +1,39 @@
+# Engineering Workflow 0.3.0 — controlled pilot
+
+## Setup
+Python 3.10+, modern Git with atomic push and worktree support; origin must be a trusted writable Git remote. `gh` (authenticated explicitly) is required only for GitHub operations. Use a disposable test repository first. The standalone CLI has no pip dependencies. Project installation copies source, Skills for Codex (`.agents/skills`) and Claude Code (`.claude/skills`), and an AGENTS fragment; it refuses to overwrite different existing files. It never installs hooks or changes remote settings. Run `python3 install.py --repo /path/to/repo [--with-ci]` from the extracted bundle and review files before committing. Run `python3 .engineering/bin/eng.py --help` from the installed project. No native marketplace plugin manifest is provided; these are project Skills plus CLI.
+
+## Multi-machine workflow
+All machines clone the same origin. Maintainer creates initial version refs and a JSON config with `protected`, `versions`, `tasks` (initial tasks can be `{}`); initialize once via `registry-init --config FILE`. `version-create --version v1.1.0 --source master` atomically creates a new version ref and registry mapping. No guessing among multiple versions. Version refs use `version/`. Stable/dev names are configured; this pilot retains registered versions and task refs until verification; freeze/retirement/migration not implemented.
+
+Examples below use `eng` as shorthand for `python3 /absolute/trusted/checkout/.engineering/bin/eng.py` (or the extracted `eng.py`); run in target repo/worktree or pass `--repo PATH` before subcommand. Replace claim SHA placeholders with returned values. Never paste secrets into metadata.
+
+```sh
+eng registry-show
+eng issue-create --title 'Improve cards' --body 'Scope and acceptance' --version v1.1.0 --slug cards --kind feat
+eng register-issue --issue 101 --version v1.1.0 --slug cards --kind feat
+eng resolve --issue 101
+eng claim --issue 101 --owner machine-a/session-a
+eng start --issue 101 --claim-sha SHA_A --path /absolute/new-worktree
+# cd into workspace, develop, test, commit
+eng publish --issue 101 --claim-sha SHA_A
+# Record new SHA_P returned by publish
+eng pr-open --issue 101 --claim-sha SHA_P --title 'feat: improve cards'
+eng handoff --issue 101 --claim-sha SHA_P --recipient machine-b/session-b --notes 'Tests, remaining work' --confirm-stopped
+# On machine B (after explicit handoff):
+eng status --issue 101
+eng start --issue 101 --claim-sha SHA_B --path /absolute/new-worktree-b
+# Or resume an existing worktree in this clone:
+eng resume --issue 101 --claim-sha SHA_B
+eng version-verify --version v1.1.0
+```
+
+Choose issue-create OR register-issue; not both for a new task. If GitHub creates an issue but registration fails, repair that issue via register-issue instead of duplicating it. gh adapter supports github.com origin only and always selects the origin repository. Direct `register` is available for preexisting IDs in a non-GitHub sandbox; cannot verify they exist remotely as issues. `start --local` makes an isolated experiment (not publishable; no cross-machine uniqueness or formal promotion). `resume` returns path, dirty flag and HEAD, never resets. If remote diverged or changed outside protocol, reconcile manually. Claim SHA is public compare-and-swap marker, not identity authentication. Do not reuse old SHA after publish or handoff. `release --confirm` is an administrative recovery operation only, not task completion; preserve claims and task branches for version verification. No automatic expiry or destructive cleanup. Network errors: inspect `status` and remote refs before retries; no unsafe fallback.
+
+## CI and review
+Optional workflow is a *template* to install on every managed trusted version and stable base; it uses `pull_request_target` to checkout only the event base SHA, not head code. It checks actual event repo/head/base against registry and published checkpoint, posts a commit status for the exact head SHA and base-specific context `engineering/route/<base>` (maximum 100 characters). Configure required checks for each exact base; a status for the correct version must not satisfy another branch. Status still is not unique to a PR or head ref, and GitHub enforcement needs sandbox testing. The status can become stale when registry or claim changes without a PR event; before merging rerun validation, require separate tests and human review. Do not enable auto-merge or rely on this as sole gate. Maintainers should protect registry and version refs, verify trusted workflow sources and status origin, disable automatic deletion of task branches until version acceptance, prohibit squash/rebase for the ancestry-based version check, and disallow direct pushes to protected version/stable branches. Because clients need metadata-write permission, protecting registry against arbitrary client edits requires an independent trusted write service or permission model not provided here. A branch name/commit status is not authorization. For version-to-protected promotion, a trusted maintainer must explicitly configure `.engineering/release-policy.json` on the target base, e.g. `{"release_targets":{"v1.1.0":"master"}}`. Default is deny; gate checks exact source version SHA and task ancestry, not tests or approval. A dev-to-master or other non-version route is unsupported by this gate; use a separately reviewed release procedure. No real Actions or ruleset test has been performed. Do not execute PR head code in this privileged workflow; configure independent unprivileged test workflows.
+
+`version-verify` checks registered published task commits are ancestors of current version HEAD. It cannot prove tests passed, scope completeness, review or publish permission. Use merge-commit strategy for task PRs and keep task refs until acceptance. Manual integration and release only. No automatic issue closure; update issue state only after verified integration/acceptance per project policy.
+
+## Known limitations and operational security
+Trusted repository only; local Git hooks/filters/config may execute code. No automatic dependencies or third-party hooks, no server-side fencing or authenticated agent identity, no hard protection against holders of equivalent credentials, no auto-retry of ambiguous external mutations. Cross-ref atomic push works only on supporting remotes; fail closed otherwise. Tests simulate independent clones on local bare Git, not separate physical machines. GitHub API/Actions templates need real sandbox validation, native plugin packaging and GTR/Commitlint adapters are deferred until audited. Port/database/process isolation is project-specific and manual. No automatic hotfix backport, registry migration, version freeze, status automation or task cleanup. For full production, finish the acceptance checklist in ROADMAP.md.

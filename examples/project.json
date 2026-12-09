@@ -1,0 +1,8 @@
+{
+  "protected": ["master", "dev"],
+  "versions": {"v0.5.1":"version/v0.5.1", "v0.6.0":"version/v0.6.0"},
+  "tasks": {
+    "101":{"version":"v0.6.0","branch":"feat/101-agent-center"},
+    "102":{"version":"v0.5.1","branch":"fix/102-layout"}
+  }
+}
