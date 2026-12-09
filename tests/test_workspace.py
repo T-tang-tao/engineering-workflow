@@ -30,7 +30,7 @@ class WorkspaceTests(unittest.TestCase):
         path = self.add_worktree()
         (path / 'untracked.txt').write_text('keep me')
         result = inspect_workspace(self.repo, 'feat/6-workspace')
-        self.assertEqual(Path(result['workspace']), path)
+        self.assertEqual(Path(result['workspace']).resolve(), path.resolve())
         self.assertTrue(result['dirty'])
         self.assertEqual((path / 'untracked.txt').read_text(), 'keep me')
         self.assertEqual(self.git('branch', '--show-current').strip(), b'main')
@@ -51,7 +51,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_other_branch_not_selected(self):
         self.add_worktree('feat/other')
         result = inspect_workspace(self.repo, 'main')
-        self.assertEqual(Path(result['workspace']), self.repo)
+        self.assertEqual(Path(result['workspace']).resolve(), self.repo.resolve())
 
     def test_path_whitespace_and_newline_preserved(self):
         raw = b'worktree /tmp/path with space \n\0HEAD abc\0branch refs/heads/feat/a\0\0'
