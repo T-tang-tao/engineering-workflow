@@ -22,7 +22,16 @@ def verify(entry, repo):
         raise ValueError('Execution is not approved')
     if git_read(repo,'cat-file','-t',revision).strip()!=b'commit':
         raise ValueError('Pinned object is not a commit')
-    actual=git_read(repo,'rev-parse',revision+':'+path).decode().strip()
+    # A symlink also has a blob SHA but contains a path, not license text.
+    tree=git_read(repo,'ls-tree','-z',revision,'--',path)
+    entries=tree.split(b'\0')
+    if len(entries)!=2 or entries[1]!=b'':
+        raise ValueError('License path must identify one regular file')
+    metadata,sep,name=entries[0].partition(b'\t')
+    fields=metadata.split()
+    if not sep or name!=path.encode() or len(fields)!=3 or fields[0] not in (b'100644',b'100755') or fields[1]!=b'blob':
+        raise ValueError('License path must identify one regular file')
+    actual=fields[2].decode()
     if actual!=expected:
         raise ValueError('License blob differs from pin')
     data=git_read(repo,'cat-file','blob',actual)

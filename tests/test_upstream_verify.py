@@ -31,3 +31,13 @@ class UpstreamVerification(unittest.TestCase):
     def test_reject_execution(self):
         with self.assertRaises(ValueError):
             verify({**self.entry,'execution':'enabled'},self.repo)
+
+    def test_reject_symlink_even_with_matching_blob_pin(self):
+        (self.repo/'LICENSE').unlink()
+        (self.repo/'LICENSE').symlink_to('elsewhere')
+        git(self.repo,'add','LICENSE')
+        git(self.repo,'commit','-m','test: symlink license')
+        entry={**self.entry,'revision':git(self.repo,'rev-parse','HEAD'),
+               'license_blob':git(self.repo,'rev-parse','HEAD:LICENSE')}
+        with self.assertRaisesRegex(ValueError,'regular file'):
+            verify(entry,self.repo)
