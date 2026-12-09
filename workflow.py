@@ -96,6 +96,9 @@ def publish(repo, issue, claim_sha):
     record=plan['record']; checkpoint=record.get('published',{}).get('head') or record.get('handoff',{}).get('checkpoint')
     if checkpoint and old!=checkpoint: raise WorkflowError('Remote changed outside authorized publication')
     if old==head and record.get('published',{}).get('head')==head:
+        # Idempotent does not mean a stale executor may report success.
+        if remote_sha(repo,ref)!=head or remote_sha(repo,claim_ref(issue))!=claim_sha:
+            raise WorkflowError('Claim or task branch changed during repeated publish; inspect status')
         return {'unchanged':True,'head_sha':head,'claim_sha':claim_sha,'branch':plan['branch']}
     # A no-change publication can attest an already-pushed checkpoint only by updating claim.
     # Post-check the ref; arbitrary direct writes remain outside cooperative protocol.

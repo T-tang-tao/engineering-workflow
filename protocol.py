@@ -78,6 +78,10 @@ def handoff(repo, issue, claim_sha, recipient, notes):
     if record.get('published'): payload['published']=record['published']
     new=make_record(repo,payload,parent=current)
     cas_push(repo,ref,current,new)
+    # Handoff cannot lease an unchanged task ref. Detect an out-of-band
+    # change without rolling back a potentially completed ownership transfer.
+    if remote_sha(repo,'refs/heads/'+plan['branch'])!=head:
+        raise WorkflowError('Handoff record updated but task checkpoint changed; inspect status before recovery')
     return {'claim_sha':new,**payload}
 
 def validate_pr(repo, issue, head, base, claim_sha):

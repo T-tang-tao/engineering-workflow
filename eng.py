@@ -97,7 +97,11 @@ def release(repo, issue, sha):
     # The SHA is a compare-and-swap version, NOT an authentication secret.
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',sha): raise WorkflowError('Invalid claim SHA')
     ref=claim_ref(issue)
-    if remote_sha(repo,ref)!=sha: raise WorkflowError('Claim changed or missing; refusing release')
+    from protocol import read_record
+    current,record=read_record(repo,ref)
+    if current!=sha or record.get('issue')!=str(issue): raise WorkflowError('Claim changed or invalid; refusing release')
+    if 'published' in record or 'handoff' in record:
+        raise WorkflowError('Preserve published/handoff checkpoint; use explicit handoff or maintainer recovery after acceptance')
     git(repo,'push','--no-follow-tags',f'--force-with-lease={ref}:{sha}','origin',f':{ref}')
     return {'released':ref}
 
