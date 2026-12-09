@@ -128,6 +128,54 @@ def plan_runtime(repo, branch, ports=()):
             'note': 'Read-only plan; ports are not reserved. Applications must explicitly consume these variables. No process, database or directory is created or deleted.'}
 
 
+def runtime_status(repo, branch):
+    """Probe the cooperative foreground lock without creating or removing files."""
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise WorkspaceError('Runtime status requires POSIX flock support') from exc
+    plan = plan_runtime(repo, branch)
+    runtime = Path(plan['env']['EW_RUNTIME_DIR'])
+    state = 'not_initialized'
+    try:
+        directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        directory = None
+    if directory is not None:
+        try:
+            try:
+                lock = os.open('foreground.lock', os.O_RDONLY | os.O_NOFOLLOW |
+                               os.O_NONBLOCK, dir_fd=directory)
+            except FileNotFoundError:
+                lock = None
+            if lock is not None:
+                try:
+                    info = os.fstat(lock)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                        raise WorkspaceError('Runtime lock is not an owned regular file')
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        state = 'idle'
+                    except BlockingIOError:
+                        state = 'busy'
+                    live = os.stat('foreground.lock', dir_fd=directory, follow_symlinks=False)
+                    if (info.st_dev, info.st_ino) != (live.st_dev, live.st_ino):
+                        raise WorkspaceError('Runtime lock changed during status probe')
+                finally:
+                    os.close(lock)
+            directory_stat = os.fstat(directory)
+            live_dir = runtime.stat(follow_symlinks=False)
+            if (directory_stat.st_dev, directory_stat.st_ino) != (live_dir.st_dev, live_dir.st_ino):
+                raise WorkspaceError('Runtime directory changed during status probe')
+        finally:
+            os.close(directory)
+    if plan_runtime(repo, branch) != plan:
+        raise WorkspaceError('Runtime plan changed during status probe; retry')
+    return {'workspace': plan['workspace'], 'head': plan['head'],
+            'foreground_lock': state,
+            'note': 'Cooperative lock snapshot only; not proof that all processes have stopped, or authorization to remove resources.'}
+
+
 def run_runtime(repo, branch, ports, command):
     """Run an explicit foreground command under a cooperative workspace lock."""
     if not command or not command[0]:
@@ -176,10 +224,13 @@ def main():
     parser.add_argument('--repo', default='.')
     parser.add_argument('--branch', required=True)
     parser.add_argument('--runtime', action='store_true', help='Plan isolated local runtime paths')
+    parser.add_argument('--runtime-status', action='store_true', help='Probe the existing foreground lock without writing')
     parser.add_argument('--port', action='append', default=[], metavar='NAME=NUMBER')
     parser.add_argument('--run', nargs=argparse.REMAINDER, metavar='COMMAND',
                         help='Run a trusted foreground command; this option must be last')
     args = parser.parse_args()
+    if args.runtime_status and (args.runtime or args.port or args.run is not None):
+        parser.error('--runtime-status is a standalone read-only operation')
     if args.run is not None and not args.runtime:
         parser.error('--run requires --runtime')
     if args.port and not args.runtime:
@@ -187,6 +238,9 @@ def main():
     try:
         if args.run is not None:
             return run_runtime(args.repo, args.branch, args.port, args.run)
+        if args.runtime_status:
+            print(json.dumps(runtime_status(args.repo, args.branch), indent=2))
+            return 0
         result = (plan_runtime(args.repo, args.branch, args.port) if args.runtime
                   else inspect_workspace(args.repo, args.branch))
         print(json.dumps(result, indent=2))

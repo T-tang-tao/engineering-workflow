@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from workspace import WorkspaceError, inspect_workspace, parse_worktrees, plan_runtime, run_runtime
+from workspace import WorkspaceError, inspect_workspace, parse_worktrees, plan_runtime, run_runtime, runtime_status
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -142,6 +142,33 @@ class WorkspaceTests(unittest.TestCase):
         (runtime / 'foreground.lock').symlink_to(target)
         with self.assertRaises(OSError):
             run_runtime(self.repo, 'main', [], [sys.executable, '-c', 'pass'])
+        self.assertEqual(target.read_text(), 'unchanged')
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_runtime_status_missing_busy_idle(self):
+        import fcntl
+        runtime = Path(plan_runtime(self.repo, 'main')['env']['EW_RUNTIME_DIR'])
+        self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'not_initialized')
+        self.assertFalse(runtime.exists())
+        runtime.mkdir()
+        self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'not_initialized')
+        lock = runtime / 'foreground.lock'
+        self.assertFalse(lock.exists())
+        with lock.open('w') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'busy')
+        self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'idle')
+        self.assertTrue(lock.exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_runtime_status_refuses_symlink_lock(self):
+        runtime = Path(plan_runtime(self.repo, 'main')['env']['EW_RUNTIME_DIR'])
+        runtime.mkdir()
+        target = self.root / 'keep-status'
+        target.write_text('unchanged')
+        (runtime / 'foreground.lock').symlink_to(target)
+        with self.assertRaises(OSError):
+            runtime_status(self.repo, 'main')
         self.assertEqual(target.read_text(), 'unchanged')
 
     def test_invalid_branch_rejected(self):
