@@ -101,6 +101,22 @@ class Pilot(Integration):
         self.assertEqual(check_event(self.b,event,policy)['type'],'version')
         event['pull_request']['base']['ref']='dev'
         with self.assertRaises(WorkflowError): check_event(self.b,event,policy)
+    def test_pilot_release_gate_rejects_unreconciled_hotfix(self):
+        c,plan,w,p=self.published_task()
+        git(w,'push','origin','HEAD:refs/heads/'+plan['base'])
+        event=self.event(plan,p)
+        event['pull_request']['head']['ref']=plan['base']
+        event['pull_request']['base']['ref']='master'
+        event['pull_request']['base']['sha']=remote_sha(self.b,'refs/heads/master')
+        policy={'release_targets':{'v0.6.0':'master'}}
+        self.assertTrue(check_event(self.b,event,policy)['valid'])
+        git(self.a,'commit','--allow-empty','-m','fix: stable hotfix')
+        git(self.a,'push','origin','HEAD:refs/heads/master')
+        event['pull_request']['base']['sha']=remote_sha(self.b,'refs/heads/master')
+        with self.assertRaisesRegex(WorkflowError,'unreconciled commits'):
+            check_event(self.b,event,policy)
+        self.assertEqual(remote_sha(self.b,'refs/heads/'+plan['base']),p['head_sha'])
+
     def test_pilot_offline_fails_closed(self):
         c,plan,w,p=self.published_task()
         git(self.a,'remote','set-url','origin',str(self.root/'unreachable.git'))

@@ -3,7 +3,7 @@ Does not authorize merges, authenticate claim owners, or run PR code.
 """
 import argparse, json, re, sys
 from pathlib import Path
-from eng import WorkflowError, remote_sha, resolve, claim_ref, checked_branch
+from eng import WorkflowError, remote_sha, resolve, claim_ref, checked_branch, fetch_commit
 from protocol import REGISTRY, registry_read, read_record
 
 def check_event(repo,event,release_policy=None):
@@ -27,10 +27,17 @@ def check_event(repo,event,release_policy=None):
         allowed=(release_policy or {}).get('release_targets',{})
         if not isinstance(allowed,dict) or allowed.get(version)!=base or base not in config['protected']:
             raise WorkflowError('Version promotion requires explicit trusted base release policy')
-        from workflow import verify_version
+        from workflow import verify_version, is_ancestor
         status=verify_version(repo,version)
         if not status['all_integrated'] or status['version_sha']!=sha or remote_sha(repo,REGISTRY)!=rev:
             raise WorkflowError('Version incomplete, stale or registry changed')
+        # A newer stable hotfix must be reconciled into the candidate before
+        # promotion; task ancestry alone does not prove stable ancestry.
+        fetch_commit(repo,base_ref,base_sha)
+        if not is_ancestor(repo,base_sha,sha):
+            raise WorkflowError('Stable target has unreconciled commits; update version first')
+        if remote_sha(repo,'refs/heads/'+head)!=sha or remote_sha(repo,REGISTRY)!=rev:
+            raise WorkflowError('Version or registry changed during validation')
         verify_base()
         return {'valid':True,'type':'version','version':version,'head':sha,'base':base,'base_sha':base_sha,'note':'Ancestry only; human acceptance and tests still required'}
     plan=resolve(repo,config,branch=head)
