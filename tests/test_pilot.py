@@ -58,13 +58,28 @@ class Pilot(Integration):
         with self.assertRaises(WorkflowError): publish(w,101,p['claim_sha'])
         with self.assertRaises(WorkflowError): resume(w,101,p['claim_sha'])
     def event(self,plan,p):
-        return {'repository':{'full_name':'example/repo'},'pull_request':{'head':{'repo':{'full_name':'example/repo'},'ref':plan['branch'],'sha':p['head_sha']},'base':{'repo':{'full_name':'example/repo'},'ref':plan['base']}}}
+        return {'repository':{'full_name':'example/repo'},'pull_request':{'head':{'repo':{'full_name':'example/repo'},'ref':plan['branch'],'sha':p['head_sha']},'base':{'repo':{'full_name':'example/repo'},'ref':plan['base'],'sha':remote_sha(self.b,'refs/heads/'+plan['base'])}}}
     def test_pilot_gate_actual_event(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p)
         self.assertTrue(check_event(self.b,event)['valid'])
         for base in ['master','version/v0.5.1']:
             event['pull_request']['base']['ref']=base
             with self.assertRaises(WorkflowError): check_event(self.b,event)
+    def test_pilot_gate_stale_base(self):
+        c,plan,w,p=self.published_task(); event=self.event(plan,p)
+        original=event['pull_request']['base']['sha']
+        self.assertEqual(check_event(self.b,event)['base_sha'],original)
+        git(w,'push','origin','HEAD:refs/heads/'+plan['base'])
+        with self.assertRaisesRegex(WorkflowError,'Event base is stale'): check_event(self.b,event)
+        fresh=self.event(plan,p)
+        self.assertEqual(check_event(self.b,fresh)['base_sha'],p['head_sha'])
+    def test_pilot_gate_missing_or_invalid_base_sha(self):
+        c,plan,w,p=self.published_task(); event=self.event(plan,p)
+        for invalid in (None,'bad',123):
+            event['pull_request']['base']['sha']=invalid
+            with self.assertRaisesRegex(WorkflowError,'Invalid event base SHA'): check_event(self.b,event)
+        del event['pull_request']['base']['sha']
+        with self.assertRaisesRegex(WorkflowError,'Invalid event base SHA'): check_event(self.b,event)
     def test_pilot_gate_fork_and_unpublished(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p); event['pull_request']['head']['repo']['full_name']='other/fork'
         with self.assertRaises(WorkflowError): check_event(self.b,event)
@@ -78,6 +93,7 @@ class Pilot(Integration):
     def test_pilot_release_gate(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p)
         event['pull_request']['head']['ref']=plan['base']; event['pull_request']['base']['ref']='master'
+        event['pull_request']['base']['sha']=remote_sha(self.b,'refs/heads/master')
         policy={'release_targets':{'v0.6.0':'master'}}
         with self.assertRaises(WorkflowError): check_event(self.b,event,policy)
         git(w,'push','origin','HEAD:refs/heads/'+plan['base'])
