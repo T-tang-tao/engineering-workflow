@@ -1,0 +1,26 @@
+name: Pilot regression tests
+on:
+  push:
+    branches: ['feat/**', 'fix/**', 'version/**', 'main']
+  pull_request:
+    branches: ['version/**', 'main']
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify toolchain
+        run: |
+          python3 --version
+          git --version
+      - name: Run regression tests
+        run: python3 -m unittest discover -s tests -v
