@@ -3,8 +3,21 @@ Does not authorize merges, authenticate claim owners, or run PR code.
 """
 import argparse, json, re, sys
 from pathlib import Path
-from eng import WorkflowError, remote_sha, resolve, claim_ref, checked_branch, fetch_commit
+from eng import WorkflowError, remote_sha, resolve, claim_ref, checked_branch, fetch_commit, git
 from protocol import REGISTRY, registry_read, read_record
+
+def verify_remote_snapshot(repo, expected):
+    """Re-read all relevant refs in one advertisement before returning."""
+    raw=git(repo,'ls-remote','--refs','origin',*expected)
+    actual={}
+    for line in raw.splitlines():
+        sha, sep, ref=line.partition('\t')
+        if not sep or ref not in expected or ref in actual:
+            raise WorkflowError('Unexpected remote snapshot result')
+        actual[ref]=sha
+    if actual!=expected:
+        raise WorkflowError('Remote snapshot changed during validation; rerun gate')
+
 
 def check_event(repo,event,release_policy=None):
     pr=event['pull_request']; identity=event['repository']['full_name']
@@ -18,8 +31,6 @@ def check_event(repo,event,release_policy=None):
     checked_branch(repo,head); checked_branch(repo,base)
     base_ref='refs/heads/'+base
     if remote_sha(repo,base_ref)!=base_sha: raise WorkflowError('Event base is stale')
-    def verify_base():
-        if remote_sha(repo,base_ref)!=base_sha: raise WorkflowError('Base changed during validation')
     rev,config=registry_read(repo)
     versions=[v for v,b in config['versions'].items() if b==head]
     if versions:
@@ -38,7 +49,7 @@ def check_event(repo,event,release_policy=None):
             raise WorkflowError('Stable target has unreconciled commits; update version first')
         if remote_sha(repo,'refs/heads/'+head)!=sha or remote_sha(repo,REGISTRY)!=rev:
             raise WorkflowError('Version or registry changed during validation')
-        verify_base()
+        verify_remote_snapshot(repo,{base_ref:base_sha,'refs/heads/'+head:sha,REGISTRY:rev})
         return {'valid':True,'type':'version','version':version,'head':sha,'base':base,'base_sha':base_sha,'note':'Ancestry only; human acceptance and tests still required'}
     plan=resolve(repo,config,branch=head)
     if base!=plan['pr_target']: raise WorkflowError('Wrong target branch')
@@ -47,7 +58,8 @@ def check_event(repo,event,release_policy=None):
         raise WorkflowError('Head lacks matching published checkpoint')
     if remote_sha(repo,'refs/heads/'+head)!=sha: raise WorkflowError('Event head is stale')
     if remote_sha(repo,REGISTRY)!=rev or remote_sha(repo,claim_ref(plan['task']))!=claim_sha: raise WorkflowError('Registry or claim changed')
-    verify_base()
+    verify_remote_snapshot(repo,{base_ref:base_sha,'refs/heads/'+head:sha,
+                                 REGISTRY:rev,claim_ref(plan['task']):claim_sha})
     return {'valid':True,'issue':plan['task'],'head':sha,'base':base,'base_sha':base_sha,'claim_sha':claim_sha,'registry_sha':rev}
 
 def main():

@@ -73,6 +73,25 @@ class Pilot(Integration):
         with self.assertRaisesRegex(WorkflowError,'Event base is stale'): check_event(self.b,event)
         fresh=self.event(plan,p)
         self.assertEqual(check_event(self.b,fresh)['base_sha'],p['head_sha'])
+    def test_pilot_gate_rejects_head_change_during_validation(self):
+        from unittest.mock import patch
+        c,plan,w,p=self.published_task()
+        event=self.event(plan,p)
+        task_ref='refs/heads/'+plan['branch']
+        git(w,'commit','--allow-empty','-m','fix: concurrent update')
+        changed=False
+        def changing_remote(repo,ref):
+            nonlocal changed
+            sha=remote_sha(repo,ref)
+            if ref==task_ref and not changed:
+                changed=True
+                git(w,'push','origin','HEAD:'+task_ref)
+            return sha
+        with patch('gate.remote_sha',side_effect=changing_remote):
+            with self.assertRaisesRegex(WorkflowError,'Remote snapshot changed'):
+                check_event(self.b,event)
+        self.assertTrue(changed)
+
     def test_pilot_gate_missing_or_invalid_base_sha(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p)
         for invalid in (None,'bad',123):
