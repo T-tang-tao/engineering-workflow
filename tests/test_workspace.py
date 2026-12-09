@@ -62,6 +62,16 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(WorkspaceError):
                 parse_worktrees(raw)
 
+    def test_installed_workspace_helper_preserves_whitespace_path(self):
+        import json, sys
+        from install import install
+        path=self.add_worktree(name='trailing space ')
+        install(self.repo)
+        script=self.repo/'.engineering/bin/workspace.py'
+        result=subprocess.run([sys.executable,str(script),'--repo',str(self.repo),'--branch','feat/6-workspace'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)['workspace'],str(path.resolve()))
+
     def test_invalid_branch_rejected(self):
         with self.assertRaises(WorkspaceError):
             inspect_workspace(self.repo, '--all')

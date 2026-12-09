@@ -4,7 +4,7 @@ import argparse, shutil, sys
 from pathlib import Path
 from eng import git, WorkflowError
 SRC=Path(__file__).resolve().parent
-FILES=('eng.py','protocol.py','workflow.py','gate.py')
+FILES=('eng.py','protocol.py','workflow.py','gate.py','workspace.py')
 
 def install(repo,ci=False):
     root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()

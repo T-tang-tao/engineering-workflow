@@ -62,24 +62,27 @@ def is_ancestor(repo,a,b):
 
 def resume(repo, issue, sha):
     plan=current_claim(repo,issue,sha)
-    output=git(repo,'worktree','list','--porcelain','-z')
-    records=[]; rec={}
-    for field in output.split('\0'):
-        if not field:
-            if rec: records.append(rec); rec={}
-            continue
-        k,_,v=field.partition(' '); rec[k]=v
-    if rec: records.append(rec)
-    matches=[r for r in records if r.get('branch')=='refs/heads/'+plan['branch']]
-    if len(matches)!=1: raise WorkflowError('No unique existing worktree; use start for a new workspace')
-    path=matches[0]['worktree']; head=git(path,'rev-parse','HEAD')
+    from workspace import inspect_workspace, WorkspaceError
+    try:
+        local=inspect_workspace(repo,plan['branch'])
+    except WorkspaceError as exc:
+        raise WorkflowError(str(exc)) from exc
+    path=local['workspace']; head=local['head']
     ref='refs/heads/'+plan['branch']; remote=remote_sha(repo,ref)
     checkpoint=plan['record'].get('published',{}).get('head') or plan['record'].get('handoff',{}).get('checkpoint')
     if checkpoint and remote!=checkpoint: raise WorkflowError('Remote differs from last authorized checkpoint; inspect manually')
     if remote:
         fetch_commit(repo,ref,remote)
         if not is_ancestor(repo,remote,head): raise WorkflowError('Existing worktree behind or diverged; reconcile explicitly')
-    return {**plan,'workspace':path,'head':head,'dirty':bool(git(path,'status','--porcelain','--untracked-files=all'))}
+    if remote_sha(repo,claim_ref(issue))!=sha or remote_sha(repo,ref)!=remote:
+        raise WorkflowError('Claim or remote task changed during resume; inspect status')
+    try:
+        final=inspect_workspace(repo,plan['branch'])
+    except WorkspaceError as exc:
+        raise WorkflowError(str(exc)) from exc
+    if final!=local:
+        raise WorkflowError('Worktree changed during resume; retry')
+    return {**plan,'workspace':path,'head':head,'dirty':final['dirty'],'locked':final['locked']}
 
 def publish(repo, issue, claim_sha):
     plan=current_claim(repo,issue,claim_sha); ref='refs/heads/'+plan['branch']
