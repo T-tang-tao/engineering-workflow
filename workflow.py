@@ -137,6 +137,12 @@ def register_issue(repo,issue,version,slug,kind):
     if info.get('number')!=int(issue) or info.get('state')!='OPEN': raise WorkflowError('Issue missing or not open')
     return {**register(repo,issue,version,branch),'issue_url':info['url']}
 
+def migrate_issue(repo,issue,version,branch,head):
+    if not re.fullmatch(r'[1-9][0-9]*',str(issue)): raise WorkflowError('Invalid issue number')
+    info=json.loads(gh(repo,'issue','view',str(issue),'--json','number,state,url'))
+    if info.get('number')!=int(issue) or info.get('state')!='OPEN': raise WorkflowError('Issue missing or not open')
+    return {**register(repo,issue,version,branch,existing_head=head),'issue_url':info['url']}
+
 def create_issue(repo,title,body,version,slug,kind):
     if kind not in PREFIXES or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*',slug) or not title.strip(): raise WorkflowError('Invalid issue title, kind or slug')
     _,config=registry_read(repo); version=choose_version(config,version)

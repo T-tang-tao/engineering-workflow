@@ -55,6 +55,43 @@ class Pilot(Integration):
         self.assertEqual(len(winners),1)
         self.assertEqual(registry_read(self.b)[0],winners[0]['registry_sha'])
         self.assertEqual(remote_sha(self.b,'refs/heads/version/v0.7.0'),winners[0]['source_sha'])
+    def test_pilot_explicit_existing_branch_migration(self):
+        self.init_registry()
+        branch='feat/301-legacy'
+        git(self.a,'push','origin','HEAD:refs/heads/'+branch)
+        head=remote_sha(self.a,'refs/heads/'+branch)
+        with self.assertRaises(WorkflowError):
+            register(self.a,301,'v0.6.0',branch)
+        from workflow import migrate_issue
+        with patch('workflow.gh',return_value=json.dumps({'number':301,'state':'OPEN','url':'https://github.com/test/test/issues/301'})):
+            result=migrate_issue(self.b,301,'v0.6.0',branch,head)
+            self.assertFalse(result['unchanged'])
+            self.assertTrue(migrate_issue(self.a,301,'v0.6.0',branch,head)['unchanged'])
+        self.assertEqual(resolve(self.a,registry_read(self.a)[1],issue='301')['branch'],branch)
+        self.assertEqual(remote_sha(self.a,'refs/heads/'+branch),head)
+
+    def test_pilot_migration_rejects_stale_sha_and_wrong_base(self):
+        self.init_registry()
+        branch='feat/302-legacy'
+        git(self.a,'push','origin','HEAD~1:refs/heads/'+branch)
+        head=remote_sha(self.a,'refs/heads/'+branch)
+        before=registry_read(self.a)[0]
+        with self.assertRaises(WorkflowError):
+            register(self.a,302,'v0.6.0',branch,existing_head='0'*40)
+        with self.assertRaises(WorkflowError):
+            register(self.a,302,'v0.5.1',branch,existing_head=head)
+        self.assertEqual(registry_read(self.a)[0],before)
+        self.assertEqual(remote_sha(self.a,'refs/heads/'+branch),head)
+
+    def test_pilot_migration_rejects_duplicate_mapping(self):
+        self.init_registry()
+        branch='feat/101-agent-center'
+        git(self.a,'push','origin','HEAD:refs/heads/'+branch)
+        before=registry_read(self.a)[0]
+        with self.assertRaises(WorkflowError):
+            register(self.b,303,'v0.6.0',branch,existing_head=remote_sha(self.b,'refs/heads/'+branch))
+        self.assertEqual(registry_read(self.a)[0],before)
+
     def test_pilot_publish_rotates_claim(self):
         c,plan,w,p=self.published_task()
         self.assertNotEqual(c['claim_sha'],p['claim_sha'])

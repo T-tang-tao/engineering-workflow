@@ -128,7 +128,7 @@ def start(repo, plan, path, claim_sha=None):
 
 def main():
     from protocol import registry_init, registry_read, register, handoff, validate_pr
-    from workflow import version_create, claim_status, resume, publish, register_issue, create_issue, open_pr, verify_version
+    from workflow import version_create, claim_status, resume, publish, register_issue, create_issue, open_pr, verify_version, migrate_issue
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--repo',default='.')
     sub=p.add_subparsers(dest='cmd',required=True)
     for name in ('resolve','start'):
@@ -140,6 +140,7 @@ def main():
     a=sub.add_parser('registry-init'); a.add_argument('--config',required=True)
     sub.add_parser('registry-show')
     a=sub.add_parser('register'); a.add_argument('--issue',required=True); a.add_argument('--version',required=True); a.add_argument('--branch',required=True)
+    a=sub.add_parser('register-existing'); a.add_argument('--issue',required=True); a.add_argument('--version',required=True); a.add_argument('--branch',required=True); a.add_argument('--head-sha',required=True); a.add_argument('--confirm-stopped',action='store_true',required=True)
     a=sub.add_parser('claim'); a.add_argument('--issue',required=True); a.add_argument('--owner',required=True)
     a=sub.add_parser('release'); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--confirm',action='store_true',required=True)
     a=sub.add_parser('handoff'); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--recipient',required=True); a.add_argument('--notes',required=True); a.add_argument('--confirm-stopped',action='store_true',required=True)
@@ -164,6 +165,7 @@ def main():
             _,config=registry_read(r)
             result=resolve(r,config,issue=args.issue,branch=args.branch,local=args.local,version=args.version)
             if args.cmd=='start': result=start(r,result,args.path,args.claim_sha)
+        elif args.cmd=='register-existing': result=migrate_issue(r,args.issue,args.version,args.branch,args.head_sha)
         elif args.cmd=='claim':
             _,config=registry_read(r); resolve(r,config,issue=args.issue); result=claim(r,args.issue,args.owner)
         elif args.cmd=='release': result=release(r,args.issue,args.claim_sha)
