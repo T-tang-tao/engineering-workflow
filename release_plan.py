@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from eng import WorkflowError, remote_sha, fetch_commit
+from eng import WorkflowError, remote_sha, fetch_commit, checked_branch
 from protocol import REGISTRY, registry_read
 from workflow import is_ancestor, verify_version
 
@@ -18,6 +18,7 @@ def exact_sha(value):
 
 
 def snapshot_ref(repo, branch):
+    checked_branch(repo,branch)
     ref='refs/heads/'+branch
     head=remote_sha(repo,ref)
     if not head:

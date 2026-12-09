@@ -50,6 +50,30 @@ class ReleasePlanning(unittest.TestCase):
         self.assertTrue(result['already_in_target'])
         self.assertEqual(result['base_sha'],self.hotfix)
 
+    def test_release_plan_with_real_registered_published_task(self):
+        from eng import claim, resolve, start
+        from protocol import register
+        from workflow import publish
+        register(self.repo,101,'v2.0.0','feat/101-release')
+        marker=claim(self.repo,101,'fixture')['claim_sha']
+        _,config=registry_read(self.repo)
+        plan=resolve(self.repo,config,issue='101')
+        work=Path(start(self.repo,plan,self.repo.parent/'task',marker)['workspace'])
+        git(work,'commit','--allow-empty','-m','feat: task')
+        published=publish(work,101,marker)
+        with self.assertRaisesRegex(WorkflowError,'not all integrated'):
+            release_plan(self.repo,'v2.0.0','master',self.hotfix,self.policy)
+        merge= self.repo.parent/'merge'
+        git(self.repo,'worktree','add','--detach',str(merge),self.hotfix)
+        git(merge,'merge','--no-ff','--no-edit',published['head_sha'])
+        head=git(merge,'rev-parse','HEAD')
+        git(merge,'push','origin','HEAD:refs/heads/version/v2.0.0')
+        result=release_plan(self.repo,'v2.0.0','master',head,self.policy)
+        self.assertEqual(result['tasks'][0]['head'],published['head_sha'])
+        self.assertEqual(result['authorization'],'none')
+        self.assertFalse(result['already_in_target'])
+        self.assertEqual(remote_sha(self.repo,'refs/heads/master'),self.hotfix)
+
     def test_release_rejects_unreconciled_stable_hotfix(self):
         head=remote_sha(self.repo,'refs/heads/version/v1.0.0')
         with patch('release_plan.verify_version',return_value={'version_sha':head,'all_integrated':True,'tasks':[]}):
