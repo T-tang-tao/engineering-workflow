@@ -5,6 +5,8 @@ from pathlib import Path
 from eng import git, WorkflowError
 SRC=Path(__file__).resolve().parent
 FILES=('eng.py','protocol.py','workflow.py','gate.py','workspace.py')
+EXTENSION_GROUPS=(('release_plan.py',),('upstream_verify.py','upstream-lock.json'))
+EXTENSION_TARGETS={f'.engineering/bin/{name}' for group in EXTENSION_GROUPS for name in group}
 MANIFEST='.engineering/install-manifest.json'
 CI_FILES=('.github/workflows/engineering-task-route.yml','.engineering/release-policy.json')
 
@@ -12,6 +14,15 @@ CI_FILES=('.github/workflows/engineering-task-route.yml','.engineering/release-p
 def sources(root=None):
     root=SRC if root is None else Path(root)
     targets={f'.engineering/bin/{name}':root/name for name in FILES}
+    # Feature branches can omit not-yet-integrated extensions. A partially
+    # present extension bundle is an invalid distribution, not an opt-out.
+    for group in EXTENSION_GROUPS:
+        present=[(root/name).exists() or (root/name).is_symlink() for name in group]
+        if any(present):
+            if not all(present) or any((root/name).is_symlink() or not (root/name).is_file()
+                                       for name in group):
+                raise WorkflowError(f'Incomplete or unsafe extension bundle: {group}')
+            targets.update({f'.engineering/bin/{name}':root/name for name in group})
     for parent in ('.agents/skills','.claude/skills'):
         targets[f'{parent}/engineering-workflow/SKILL.md']=root/'skills/engineering-workflow/SKILL.md'
     targets['.engineering/README.md']=root/'PILOT-GUIDE.md'
@@ -64,7 +75,7 @@ def load_manifest(root):
         manifest=json.loads(raw)
         owned=manifest['files']
         if type(manifest['schema']) is not int or manifest['schema']!=1 or not isinstance(owned,dict) or any(
-            name not in sources() or not isinstance(value,str) or
+            name not in (set(sources()) | EXTENSION_TARGETS) or not isinstance(value,str) or
             re.fullmatch(r'[0-9a-f]{64}',value) is None for name,value in owned.items()
         ): raise ValueError('invalid manifest')
     except (ValueError,TypeError,KeyError) as e:
@@ -76,6 +87,8 @@ def install(repo,ci=False,*,upgrade=False,dry_run=False):
     root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
     all_targets=sources()
     old_manifest,owned=load_manifest(root)
+    if set(owned)-set(all_targets):
+        raise WorkflowError('Installed extension missing from distribution; use the complete source bundle')
     targets={name:source for name,source in all_targets.items() if ci or name not in CI_FILES}
     # CI templates and core CLI form one distribution. Do not silently leave
     # an installed managed gate at a different revision during an upgrade.

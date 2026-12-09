@@ -80,6 +80,32 @@ class InstallLifecycle(unittest.TestCase):
             with self.assertRaises(WorkflowError): install.install(self.root,upgrade=True)
         self.assertNotIn(self.name,json.loads((self.root/install.MANIFEST).read_text())['files'])
 
+    def test_complete_extension_bundle_is_installed_and_manifest_owned(self):
+        src=Path(self.tmp.name)/'distribution'; src.mkdir()
+        for name,source in install.sources().items():
+            relative=source.relative_to(install.SRC)
+            dest=src/relative; dest.parent.mkdir(parents=True,exist_ok=True)
+            dest.write_bytes(source.read_bytes())
+        for group in install.EXTENSION_GROUPS:
+            for name in group:
+                (src/name).write_text('fixture')
+        with patch('install.SRC',src):
+            result=install.install(self.root)
+            self.assertTrue(install.EXTENSION_TARGETS.issubset(result['created']))
+            manifest=json.loads((self.root/install.MANIFEST).read_text())
+            self.assertTrue(install.EXTENSION_TARGETS.issubset(manifest['files']))
+            (src/'release_plan.py').unlink()
+            with self.assertRaisesRegex(WorkflowError,'extension missing'):
+                install.install(self.root,upgrade=True)
+            self.assertTrue((self.root/'.engineering/bin/release_plan.py').exists())
+            self.assertTrue(install.EXTENSION_TARGETS.issubset(install.uninstall(self.root)['removed']))
+
+    def test_partial_extension_bundle_rejected(self):
+        src=Path(self.tmp.name)/'partial'; src.mkdir()
+        (src/'upstream_verify.py').write_text('fixture')
+        with self.assertRaisesRegex(WorkflowError,'Incomplete'):
+            install.sources(src)
+
     def test_dry_run_does_not_create_files(self):
         self.assertTrue(install.install(self.root,dry_run=True)['created'])
         self.assertFalse((self.root/'.engineering').exists())
