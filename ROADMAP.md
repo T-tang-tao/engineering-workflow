@@ -1,20 +1,27 @@
-# V1 delivery status — 0.3.0 pilot, not production complete
+# V1.0 delivery roadmap / 交付计划
 
-| Task | Actual delivery | Remaining acceptance |
+**当前状态：开发中，未发布。** 不能将单分支 CI、沙箱回归或实现 PR 数量视为正式验收。以 GitHub Issue、最新 PR head SHA、CI、独立审核和真实环境证据为准。
+
+## 任务台账（Issue 编号为唯一索引）
+
+| Issue / PR | 已实现的能力（候选） | 未完成的验收 / 缺口 |
 |---|---|---|
-| EW-001 upstream | Qubernetic/Superpowers workflow ideas referenced; native Git for tested transaction protocol | Pin/audit upstream source and licenses; GTR and Commitlint integration not executed |
-| EW-002 policy and versions | Shared schema-1 registry; atomic version creation; multiple versions | Freeze/retire, migration, backport and policy upgrade |
-| EW-003 task resolver | Existing Issue/branch, explicit new Issue/slug/version, isolated local experiment | Semantic dedupe and local-to-formal migration; actual Agent integration |
-| EW-004 multi-machine claim | CAS registration/claim/atomic publish; dual clone tests | Real GitHub atomic push support, authenticated identity, authorization/fencing independent from shared write credentials |
-| EW-005 workspace | Git Worktree create, resume, dirty preservation | GTR adapter, host-managed worktree, port/database/process isolation |
-| EW-006 handoff | Atomic handoff, published SHA check, stale marker rejection | Real physical devices, safe external runtime-state transfer, authorized recovery procedure |
-| EW-007 PR gate | gh adapter (mock tested), event-based task/explicit version route check, per-base CI status template | Deploy CI, verify actual status semantics and Rulesets; prevent untrusted metadata updates; Commitlint and independent test gate |
-| EW-008 release | Ancestry verification for registered tasks and explicit version promotion policy | GitHub issue-state lifecycle, actual release, human acceptance, dev-to-master/hotfix backport, version freeze |
-| EW-009 distribution | Additive project installer; shared Codex/Claude Skills and instructions fragment | Test actual hosts; native marketplace packaging, safe upgrades and pinned upstream dependencies |
-| EW-010 testing | 39 local tests initially, see latest TEST-RESULTS.txt for exact count | Real GitHub, independent credentials/machines, workflow run and permissions, review/merge gates |
-| EW-011 pilot | Standalone bundle | Create dedicated GitHub sandbox/repo, then optional real project trials |
+| #3 / #17 EW-001 上游 | 固定候选版本、许可证 blob 校验 | 固定源码和依赖安全审查、GTR/Commitlint 实际适配与测试，未获批准不得执行 |
+| #4 / #12 EW-002 任务入口 | 已有任务路由、注册幂等、显式迁移、多版本 | 本地实验升级正式任务、自然语言入口与消歧、依赖顺序、不同远端兼容 |
+| #5 / #16 EW-003 多机 | CAS 认领、原子发布、交接与检查点保护 | 独立凭据和真实 GitHub、失联恢复/验收后清理、身份及强制权限边界 |
+| #6 / #13 EW-004 隔离 | Worktree 创建、恢复、保留 dirty、可信检查 | 宿主已有 workspace、端口/进程/数据库冲突、所有权及安全清理 |
+| #7 / #15 EW-005 门禁 | 事件 SHA、可信 base、路由模板 | 实际 Rulesets、PR 重定向/状态复用、禁止直接绕过、Issue 生命周期同步 |
+| #8 / #14 EW-006 发布 | 只读版本规划、hotfix 祖先分析 | 冻结/批准绑定 SHA、回补、回退、changelog 和正式包 |
+| #9 / #11 EW-007 分发 | 安装/升级/卸载、旧安装显式迁移、Skills | 实际 Codex/Claude Code、所有模块安装覆盖、版本化包、用户文件保留、Windows 支持范围 |
+| #10 / #18 EW-008 验收 | 两 clone 端到端及固定 SHA 联合 CI | 先消除冲突，再以集成分支全量回归；真实身份/宿主/远端，许可和人工验收 |
 
-## Production stop conditions
-Do not label V1 complete until independent GitHub sandbox runs prove: branch and claim transactions work or fail closed; direct task push cannot bypass required merge checks; stale state cannot authorize a merge; independent credentials and protected registry/authorization service prevent arbitrary claim changes; actual Codex/Claude discovery and execution; environment isolation appropriate to target project; stable release is gated by tests and human approval. Current implementation is cooperative and cannot guarantee strict distributed mutual exclusion against clients sharing credentials.
+## 依赖与推进顺序
 
-Use a dedicated repo first. Create one integration branch `version/v1.0.0` from the chosen stable branch; assign each implementation task a child branch/PR to that version. Do not modify DSH Workbench or AI Trading OS until explicit pilot approval.
+1. **P0 集成恢复**：联合 CI 优先，修复所有合并冲突及组合测试失败；#11 先于依赖它的 #13，保留 merge commit 祖先；不修改 main、不强推、不使用旧 CI 成功代替最新结果。
+2. **P0 功能补全**（可并行）：#4 任务入口与升级，#5 恢复和身份边界，#6 运行环境隔离，#3 上游适配；每项使用现有任务分支，补负例测试。#7 与 #8 联动验证门禁和版本生命周期。#9 补分发完整性。
+3. **P0 真实验收**：#5/#6/#7/#9 在独立凭据、GitHub 沙箱、Codex/Claude Code 实际宿主和目标环境验证。缺权限或真实设备时标为 blocked，保留证据并继续其他独立工作，不虚报。
+4. **P0 集成及正式交付**：独立审核、当前 SHA 的 CI、实际 Rulesets 门禁均符合要求后，按依赖合并至 version/v1.0.0。#10 汇总所有 P0 验收和公开仓库安全/许可证。生成版本化安装包、中文说明、changelog、校验和、回退方案。人工接受版本 SHA 后才能提出 main 发布 PR 和正式 release/tag。
+
+## 状态管理
+
+每轮核对当前版本 head 和未完成 PR，优先修复失败 CI；明确阶段（待开发/开发中/待 CI/待独立审核/待真实验收/完成/阻塞），在对应 Issue 更新可验证证据。无独立审核身份、远端管理权限或宿主时不得冒充通过。共享 Git 写凭据下的 CAS 不是强身份授权。所有 P0 验收完毕、正式 release 确认后才停止开发任务。仅在此仓库工作，不触碰其他项目。
