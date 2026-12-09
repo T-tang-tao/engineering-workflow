@@ -3,6 +3,19 @@
 ## Setup
 Python 3.10+, modern Git with atomic push and worktree support; origin must be a trusted writable Git remote. `gh` (authenticated explicitly) is required only for GitHub operations. Use a disposable test repository first. The standalone CLI has no pip dependencies. Project installation copies source, Skills for Codex (`.agents/skills`) and Claude Code (`.claude/skills`), and an AGENTS fragment; it refuses to overwrite different existing files. It never installs hooks or changes remote settings. Run `python3 install.py --repo /path/to/repo [--with-ci]` from the extracted bundle and review files before committing. Run `python3 .engineering/bin/eng.py --help` from the installed project. No native marketplace plugin manifest is provided; these are project Skills plus CLI.
 
+### Installation lifecycle
+Use a trusted, fixed checkout of this distribution and stop all affected workspace executors before modifying installed files. Back up and review your working tree. Install and upgrade are additive; they never overwrite unowned or modified files. Use `--upgrade --dry-run` before `--upgrade`. Use `--uninstall --dry-run` before `--uninstall`; only unchanged manifest-owned files are removed, not directories, project configuration, manually merged AGENTS instructions, or Git state. Do not run concurrent installers; these operations are not cross-file atomic.
+
+For a legacy installation without a manifest, obtain a separate trusted checkout of the exact old distribution (verify its commit independently). Explicitly attest only files that you know the old installer created, e.g.:
+
+```sh
+python3 install.py --repo /path/to/project --adopt-legacy /path/to/old-distribution --adopt-file .engineering/bin/eng.py --dry-run
+# Repeat --adopt-file for each known owned file; review and remove --dry-run.
+python3 install.py --repo /path/to/project --upgrade --dry-run
+```
+
+Adoption only writes the ownership manifest; exact old source bytes must match the target. It does not infer ownership from identical bytes, overwrite files or run legacy code. Resolve unowned or modified files manually; never attest files created by someone else.
+
 ## Multi-machine workflow
 All machines clone the same origin. Maintainer creates initial version refs and a JSON config with `protected`, `versions`, `tasks` (initial tasks can be `{}`); initialize once via `registry-init --config FILE`. `version-create --version v1.1.0 --source master` atomically creates a new version ref and registry mapping. No guessing among multiple versions. Version refs use `version/`. Stable/dev names are configured; this pilot retains registered versions and task refs until verification; freeze/retirement/migration not implemented.
 

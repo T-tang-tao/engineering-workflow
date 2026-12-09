@@ -115,3 +115,44 @@ class InstallLifecycle(unittest.TestCase):
         self.assertTrue(self.dest.is_symlink())
         self.assertTrue(outside.exists())
         self.assertEqual(manifest.read_bytes(),before)
+
+    def legacy_checkout(self):
+        legacy=Path(self.tmp.name)/'legacy'; legacy.mkdir()
+        for name,source in install.sources(legacy).items():
+            source.parent.mkdir(parents=True,exist_ok=True)
+            source.write_bytes(install.sources()[name].read_bytes())
+        return legacy
+
+    def test_adopt_legacy_explicit_then_upgrade(self):
+        legacy=self.legacy_checkout()
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(install.sources(legacy)[self.name].read_bytes())
+        manifest=self.root/install.MANIFEST
+        self.assertEqual(install.adopt_legacy(self.root,legacy,[self.name],dry_run=True)['adopted'],[self.name])
+        self.assertFalse(manifest.exists())
+        self.assertEqual(install.adopt_legacy(self.root,legacy,[self.name])['adopted'],[self.name])
+        self.assertEqual(install.adopt_legacy(self.root,legacy,[self.name])['unchanged'],[self.name])
+        with patch('install.sources',return_value=self.changed_sources()):
+            self.assertEqual(install.install(self.root,upgrade=True)['updated'],[self.name])
+
+    def test_adoption_rejects_modified_missing_unknown_files(self):
+        legacy=self.legacy_checkout()
+        self.dest.parent.mkdir(parents=True); self.dest.write_bytes(install.sources()[self.name].read_bytes())
+        manifest=self.root/install.MANIFEST
+        for names in ([self.name,'.engineering/bin/gate.py'],[self.name,'../escape'],[self.name,self.name]):
+            with self.assertRaises(WorkflowError): install.adopt_legacy(self.root,legacy,names)
+            self.assertFalse(manifest.exists())
+        self.dest.write_text('user modifications')
+        with self.assertRaises(WorkflowError): install.adopt_legacy(self.root,legacy,[self.name])
+        self.assertFalse(manifest.exists())
+
+    def test_adoption_never_claims_other_identical_files(self):
+        legacy=self.legacy_checkout()
+        other='.engineering/bin/gate.py'
+        for name in (self.name,other):
+            target=self.root/name; target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(install.sources()[name].read_bytes())
+        install.adopt_legacy(self.root,legacy,[self.name])
+        install.uninstall(self.root)
+        self.assertFalse(self.dest.exists())
+        self.assertTrue((self.root/other).exists())

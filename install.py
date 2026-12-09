@@ -9,15 +9,16 @@ MANIFEST='.engineering/install-manifest.json'
 CI_FILES=('.github/workflows/engineering-task-route.yml','.engineering/release-policy.json')
 
 
-def sources():
-    targets={f'.engineering/bin/{name}':SRC/name for name in FILES}
+def sources(root=None):
+    root=SRC if root is None else Path(root)
+    targets={f'.engineering/bin/{name}':root/name for name in FILES}
     for parent in ('.agents/skills','.claude/skills'):
-        targets[f'{parent}/engineering-workflow/SKILL.md']=SRC/'skills/engineering-workflow/SKILL.md'
-    targets['.engineering/README.md']=SRC/'PILOT-GUIDE.md'
-    targets['.engineering/project.example.json']=SRC/'examples/project.json'
-    targets['.engineering/AGENTS.fragment.md']=SRC/'templates/AGENTS.fragment.md'
-    targets[CI_FILES[0]]=SRC/'templates/task-route.yml'
-    targets[CI_FILES[1]]=SRC/'templates/release-policy.json'
+        targets[f'{parent}/engineering-workflow/SKILL.md']=root/'skills/engineering-workflow/SKILL.md'
+    targets['.engineering/README.md']=root/'PILOT-GUIDE.md'
+    targets['.engineering/project.example.json']=root/'examples/project.json'
+    targets['.engineering/AGENTS.fragment.md']=root/'templates/AGENTS.fragment.md'
+    targets[CI_FILES[0]]=root/'templates/task-route.yml'
+    targets[CI_FILES[1]]=root/'templates/release-policy.json'
     return targets
 
 
@@ -98,6 +99,44 @@ def install(repo,ci=False,*,upgrade=False,dry_run=False):
             'note':'Review and commit installation; merge AGENTS fragment manually; no hooks or rules changed.'}
 
 
+def adopt_legacy(repo,legacy_root,names,*,dry_run=False):
+    """Explicitly attest ownership of selected byte-identical legacy files."""
+    root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
+    legacy_root=Path(legacy_root).resolve()
+    if not legacy_root.is_dir() or legacy_root==root:
+        raise WorkflowError('Use a separate trusted legacy source checkout')
+    raw,owned=load_manifest(root)
+    current_sources=sources()
+    old_sources=sources(legacy_root)
+    if not names or len(set(names))!=len(names):
+        raise WorkflowError('Specify distinct --adopt-file paths explicitly')
+    adopted=[]; unchanged=[]; verified=[]
+    for name in names:
+        if name not in current_sources or name not in old_sources:
+            raise WorkflowError(f'Unknown installation target: {name}')
+        source=old_sources[name].relative_to(legacy_root).as_posix()
+        expected=read_target(legacy_root,source)
+        current=read_target(root,name)
+        if expected is None or current is None or current!=expected:
+            raise WorkflowError(f'Legacy file missing or differs; reconcile manually: {name}')
+        checksum=digest(current)
+        if name in owned:
+            if owned[name]!=checksum:
+                raise WorkflowError(f'Managed file modified: {name}')
+            unchanged.append(name)
+        else:
+            adopted.append(name); owned[name]=checksum
+        verified.append((name,current))
+    if not dry_run and adopted:
+        for name,current in verified:
+            if read_target(root,name)!=current:
+                raise WorkflowError(f'File changed during migration: {name}')
+        data=(json.dumps({'schema':1,'files':owned},sort_keys=True,indent=2)+'\n').encode()
+        write_target(root,MANIFEST,data,raw)
+    return {'root':str(root),'adopted':adopted,'unchanged':unchanged,'dry_run':dry_run,
+            'note':'Explicit ownership attestation only; no installed file changed. Review manifest before upgrade.'}
+
+
 def uninstall(repo,*,dry_run=False):
     """Remove only unchanged files explicitly owned by a valid manifest."""
     root=Path(git(repo,'rev-parse','--show-toplevel')).resolve()
@@ -132,11 +171,17 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument('--upgrade',action='store_true')
     mode.add_argument('--uninstall',action='store_true')
+    mode.add_argument('--adopt-legacy',metavar='TRUSTED_SOURCE_DIR')
+    p.add_argument('--adopt-file',action='append',default=[])
     p.add_argument('--dry-run',action='store_true'); a=p.parse_args()
-    if a.uninstall and a.with_ci:
-        p.error('--with-ci cannot be used with --uninstall')
+    if (a.uninstall or a.adopt_legacy) and a.with_ci:
+        p.error('--with-ci cannot be used with uninstall or adoption')
+    if bool(a.adopt_legacy)!=bool(a.adopt_file):
+        p.error('--adopt-legacy and one or more --adopt-file paths are required together')
     try:
-        result=uninstall(a.repo,dry_run=a.dry_run) if a.uninstall else install(a.repo,a.with_ci,upgrade=a.upgrade,dry_run=a.dry_run)
+        if a.adopt_legacy: result=adopt_legacy(a.repo,a.adopt_legacy,a.adopt_file,dry_run=a.dry_run)
+        elif a.uninstall: result=uninstall(a.repo,dry_run=a.dry_run)
+        else: result=install(a.repo,a.with_ci,upgrade=a.upgrade,dry_run=a.dry_run)
         print(json.dumps(result,indent=2)); return 0
     except (WorkflowError,OSError) as e: print(e,file=sys.stderr); return 1
 if __name__=='__main__': sys.exit(main())
