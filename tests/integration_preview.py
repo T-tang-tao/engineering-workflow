@@ -37,6 +37,20 @@ def main():
             print('Synthetic candidate:', git(work, 'rev-parse', 'HEAD'), flush=True)
             subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v'],
                            cwd=work, check=True)
+            project=Path(tmp)/'installed-project'
+            project.mkdir()
+            git(project,'init','-q')
+            subprocess.run([sys.executable,str(work/'install.py'),'--repo',str(project)],check=True)
+            manifest=json.loads((project/'.engineering/install-manifest.json').read_text())['files']
+            for name in ('eng.py','workspace.py','release_plan.py','upstream_verify.py','upstream-lock.json'):
+                relative='.engineering/bin/'+name
+                if relative not in manifest or not (project/relative).is_file():
+                    raise RuntimeError(f'Incomplete integrated distribution: {relative}')
+                if name.endswith('.py'):
+                    subprocess.run([sys.executable,str(project/relative),'--help'],cwd=project,check=True)
+            subprocess.run([sys.executable,str(work/'install.py'),'--repo',str(project),'--uninstall'],check=True)
+            if any((project/path).exists() for path in manifest):
+                raise RuntimeError('Managed files remained after uninstall')
         finally:
             # Disposable worktree only, not the checked-out task or version refs.
             git(ROOT, 'worktree', 'remove', '--force', str(work))
