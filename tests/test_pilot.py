@@ -1,4 +1,4 @@
-import concurrent.futures, json, threading, tempfile, unittest, subprocess, sys
+import concurrent.futures, json, threading, tempfile, unittest, subprocess, sys, os
 from pathlib import Path
 from unittest.mock import patch
 from test_eng import Integration
@@ -31,6 +31,30 @@ class Pilot(Integration):
             except WorkflowError: return None
         with concurrent.futures.ThreadPoolExecutor(2) as pool: result=list(pool.map(run,[self.a,self.b]))
         self.assertEqual(sum(x is not None for x in result),1)
+    def test_pilot_version_creation_identical_timestamp_race(self):
+        from workflow import atomic_push
+        self.init_registry()
+        barrier=threading.Barrier(2)
+        candidates=[]
+        def collide(repo,updates):
+            candidates.append(updates[0][2])
+            barrier.wait(timeout=30)
+            return atomic_push(repo,updates)
+        def run(repo):
+            try: return version_create(repo,'v0.7.0','master')
+            except WorkflowError: return None
+        # Force both contenders to prepare their commits before either pushes,
+        # with identical Git timestamps to reproduce the former no-op race.
+        with patch.dict(os.environ,{'GIT_AUTHOR_DATE':'2025-01-01T00:00:00+00:00',
+                                    'GIT_COMMITTER_DATE':'2025-01-01T00:00:00+00:00'}):
+            with patch('workflow.atomic_push',side_effect=collide):
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    results=list(pool.map(run,[self.a,self.b]))
+        self.assertEqual(len(set(candidates)),2)
+        winners=[x for x in results if x is not None]
+        self.assertEqual(len(winners),1)
+        self.assertEqual(registry_read(self.b)[0],winners[0]['registry_sha'])
+        self.assertEqual(remote_sha(self.b,'refs/heads/version/v0.7.0'),winners[0]['source_sha'])
     def test_pilot_publish_rotates_claim(self):
         c,plan,w,p=self.published_task()
         self.assertNotEqual(c['claim_sha'],p['claim_sha'])

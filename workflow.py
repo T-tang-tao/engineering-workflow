@@ -39,7 +39,9 @@ def version_create(repo, version, source, branch=None):
     if not sha: raise WorkflowError('Source branch missing')
     fetch_commit(repo,source_ref,sha)
     config['versions'][version]=branch
-    new=make_record(repo,{'schema':1,'config':config},parent=revision)
+    # Distinct contenders must produce distinct commit IDs, even in the same
+    # second. Otherwise Git treats an identical target as a no-op and skips leases.
+    new=make_record(repo,{'schema':1,'config':config,'nonce':uuid.uuid4().hex},parent=revision)
     atomic_push(repo,[(REGISTRY,revision,new),(ref,None,sha)])
     return {'version':version,'branch':branch,'source':source,'source_sha':sha,'registry_sha':new}
 
