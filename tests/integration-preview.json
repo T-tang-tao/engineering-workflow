@@ -9,7 +9,7 @@
     {
       "number": 12,
       "branch": "feat/ew-002-resolver",
-      "sha": "61a3188d2026f11125da96db6623e70b325282b3"
+      "sha": "c87517f5a6ed64a250bd8f81634fcf4ea642dd65"
     },
     {
       "number": 13,
@@ -24,7 +24,7 @@
     {
       "number": 15,
       "branch": "feat/ew-005-ci-gates",
-      "sha": "40f2db1d8456ff10e6d89ba7323cd6ea0b231b95"
+      "sha": "508676f2f3b0e3bc281f9a59b92d267e0f295df4"
     },
     {
       "number": 16,
