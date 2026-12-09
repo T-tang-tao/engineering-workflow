@@ -1,5 +1,8 @@
 """Read-only inspection of a trusted repository's existing Git worktrees."""
 import argparse
+import hashlib
+import re
+import socket
 import json
 import os
 import subprocess
@@ -76,13 +79,67 @@ def inspect_workspace(repo, branch):
             'note': 'Read-only snapshot; not proof of ownership or authorization to modify or clean up.'}
 
 
+def plan_runtime(repo, branch, ports=()):
+    """Plan opt-in, host-local resources; never create or delete them."""
+    snapshot = inspect_workspace(repo, branch)
+    path = Path(snapshot['workspace']).resolve()
+    gitdir = Path(_line(path, 'rev-parse', '--absolute-git-dir')).resolve()
+    runtime = gitdir / 'engineering-runtime'
+    database = runtime / 'app.sqlite3'
+    for candidate in (runtime, database):
+        if candidate.is_symlink():
+            raise WorkspaceError('Runtime path is a symlink; inspect manually')
+    if runtime.exists() and not runtime.is_dir():
+        raise WorkspaceError('Runtime directory path is occupied')
+    if database.exists() and not database.is_file():
+        raise WorkspaceError('Database path is not a regular file')
+    namespace = hashlib.sha256(os.fsencode(str(gitdir))).hexdigest()[:24]
+    env = {'EW_RUNTIME_DIR': str(runtime),
+           'EW_DATABASE_PATH': str(database),
+           'EW_PROCESS_NAMESPACE': 'ew-' + namespace}
+    seen = set()
+    sockets = []
+    try:
+        for spec in ports:
+            name, sep, number = spec.partition('=')
+            if not sep or not re.fullmatch(r'[A-Z][A-Z0-9_]{0,31}', name) or not re.fullmatch(r'[0-9]{1,5}', number):
+                raise WorkspaceError('Expected port NAME=NUMBER (uppercase name)')
+            port = int(number)
+            key = 'EW_PORT_' + name
+            if not 1 <= port <= 65535 or key in env or port in seen:
+                raise WorkspaceError('Invalid or duplicate runtime port')
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sockets.append(sock)
+            try:
+                sock.bind(('127.0.0.1', port))
+            except OSError as exc:
+                raise WorkspaceError(f'IPv4 loopback TCP port {port} is unavailable: {exc}') from exc
+            seen.add(port)
+            env[key] = str(port)
+        final = inspect_workspace(repo, branch)
+        if final['workspace'] != snapshot['workspace'] or final['head'] != snapshot['head']:
+            raise WorkspaceError('Worktree changed during runtime planning; retry')
+    finally:
+        for sock in sockets:
+            sock.close()
+    return {'workspace': snapshot['workspace'], 'head': snapshot['head'],
+            'env': env, 'port_scope': 'IPv4 loopback TCP only',
+            'note': 'Read-only plan; ports are not reserved. Applications must explicitly consume these variables. No process, database or directory is created or deleted.'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', default='.')
     parser.add_argument('--branch', required=True)
+    parser.add_argument('--runtime', action='store_true', help='Plan isolated local runtime paths')
+    parser.add_argument('--port', action='append', default=[], metavar='NAME=NUMBER')
     args = parser.parse_args()
+    if args.port and not args.runtime:
+        parser.error('--port requires --runtime')
     try:
-        print(json.dumps(inspect_workspace(args.repo, args.branch), indent=2))
+        result = (plan_runtime(args.repo, args.branch, args.port) if args.runtime
+                  else inspect_workspace(args.repo, args.branch))
+        print(json.dumps(result, indent=2))
     except (WorkspaceError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

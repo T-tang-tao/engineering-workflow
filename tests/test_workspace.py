@@ -1,9 +1,10 @@
+import socket
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from workspace import WorkspaceError, inspect_workspace, parse_worktrees
+from workspace import WorkspaceError, inspect_workspace, parse_worktrees, plan_runtime
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -71,6 +72,36 @@ class WorkspaceTests(unittest.TestCase):
         result=subprocess.run([sys.executable,str(script),'--repo',str(self.repo),'--branch','feat/6-workspace'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['workspace'],str(path.resolve()))
+
+    def test_runtime_paths_distinct_and_read_only(self):
+        self.add_worktree()
+        a = plan_runtime(self.repo, 'main')['env']
+        b = plan_runtime(self.repo, 'feat/6-workspace')['env']
+        for key in ('EW_RUNTIME_DIR', 'EW_DATABASE_PATH', 'EW_PROCESS_NAMESPACE'):
+            self.assertNotEqual(a[key], b[key])
+        self.assertFalse(Path(a['EW_RUNTIME_DIR']).exists())
+        self.assertFalse(Path(b['EW_RUNTIME_DIR']).exists())
+        self.assertEqual(a, plan_runtime(self.repo, 'main')['env'])
+
+    def test_runtime_port_conflict_and_validation(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(('127.0.0.1', 0))
+            sock.listen()
+            with self.assertRaisesRegex(WorkspaceError, 'unavailable'):
+                plan_runtime(self.repo, 'main', [f"APP={sock.getsockname()[1]}"])
+        for spec in ('APP=0', 'APP=65536', 'bad=42', 'APP=-1'):
+            with self.subTest(spec=spec), self.assertRaises(WorkspaceError):
+                plan_runtime(self.repo, 'main', [spec])
+
+    def test_runtime_rejects_symlink_without_touching_target(self):
+        env = plan_runtime(self.repo, 'main')['env']
+        target = self.root / 'external'
+        target.mkdir()
+        (target / 'keep').write_text('untouched')
+        Path(env['EW_RUNTIME_DIR']).symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(WorkspaceError, 'symlink'):
+            plan_runtime(self.repo, 'main')
+        self.assertEqual((target / 'keep').read_text(), 'untouched')
 
     def test_invalid_branch_rejected(self):
         with self.assertRaises(WorkspaceError):
