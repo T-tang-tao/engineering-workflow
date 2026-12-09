@@ -120,10 +120,20 @@ def gh(repo,*args):
 def register_issue(repo,issue,version,slug,kind):
     if not re.fullmatch(r'[1-9][0-9]*',str(issue)): raise WorkflowError('Invalid issue number')
     if kind not in PREFIXES or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*',slug): raise WorkflowError('Invalid kind or slug')
-    _,config=registry_read(repo); version=choose_version(config,version)
-    info=json.loads(gh(repo,'issue','view',str(issue),'--json','number,state,url'))
+    _,config=registry_read(repo)
+    issue=str(issue); branch=f'{kind}/{issue}-{slug}'
+    if issue in config['tasks']:
+        # A registered task is authoritative even with multiple active versions.
+        # Retrying must never silently change its version or branch.
+        plan=resolve(repo,config,issue=issue,version=version)
+        if plan['branch']!=branch:
+            raise WorkflowError('Requested branch conflicts with task registry')
+        version=plan['version']
+    else:
+        version=choose_version(config,version)
+    info=json.loads(gh(repo,'issue','view',issue,'--json','number,state,url'))
     if info.get('number')!=int(issue) or info.get('state')!='OPEN': raise WorkflowError('Issue missing or not open')
-    return {**register(repo,issue,version,f'{kind}/{issue}-{slug}'),'issue_url':info['url']}
+    return {**register(repo,issue,version,branch),'issue_url':info['url']}
 
 def create_issue(repo,title,body,version,slug,kind):
     if kind not in PREFIXES or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*',slug) or not title.strip(): raise WorkflowError('Invalid issue title, kind or slug')

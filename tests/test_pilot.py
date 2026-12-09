@@ -112,6 +112,42 @@ class Pilot(Integration):
         with patch('workflow.gh',return_value=json.dumps({'number':103,'state':'OPEN','url':'https://github.com/example/repo/issues/103'})):
             r=register_issue(self.a,'103','v0.6.0','cards','feat'); self.assertEqual(r['task'],'103')
         self.assertEqual(registry_read(self.b)[1]['tasks']['103']['branch'],'feat/103-cards')
+    def test_pilot_registered_issue_retry_with_multiple_versions(self):
+        self.init_registry()
+        info=json.dumps({'number':103,'state':'OPEN','url':'https://github.com/example/repo/issues/103'})
+        with patch('workflow.gh',return_value=info):
+            first=register_issue(self.a,'103','v0.6.0','cards','feat')
+            again=register_issue(self.b,'103',None,'cards','feat')
+        self.assertTrue(again['unchanged'])
+        self.assertEqual(again['registry_sha'],first['registry_sha'])
+        self.assertEqual(registry_read(self.b)[1]['tasks']['103']['version'],'v0.6.0')
+    def test_pilot_registered_issue_retry_rejects_conflicting_route(self):
+        self.init_registry()
+        info=json.dumps({'number':103,'state':'OPEN','url':'https://github.com/example/repo/issues/103'})
+        with patch('workflow.gh',return_value=info):
+            first=register_issue(self.a,'103','v0.6.0','cards','feat')
+        with patch('workflow.gh') as mock:
+            for version,slug,kind in [('v0.5.1','cards','feat'),(None,'other','feat'),(None,'cards','fix')]:
+                with self.assertRaises(WorkflowError):
+                    register_issue(self.b,'103',version,slug,kind)
+            mock.assert_not_called()
+        self.assertEqual(registry_read(self.b)[0],first['registry_sha'])
+    def test_pilot_unregistered_issue_still_requires_explicit_version(self):
+        self.init_registry()
+        before=registry_read(self.a)[0]
+        with patch('workflow.gh') as mock:
+            with self.assertRaises(WorkflowError):
+                register_issue(self.a,'103',None,'cards','feat')
+            mock.assert_not_called()
+        self.assertEqual(registry_read(self.b)[0],before)
+    def test_pilot_registered_issue_retry_checks_open_state(self):
+        self.init_registry()
+        with patch('workflow.gh',return_value=json.dumps({'number':103,'state':'OPEN','url':'https://github.com/example/repo/issues/103'})):
+            first=register_issue(self.a,'103','v0.6.0','cards','feat')
+        with patch('workflow.gh',return_value=json.dumps({'number':103,'state':'CLOSED','url':'https://github.com/example/repo/issues/103'})):
+            with self.assertRaises(WorkflowError):
+                register_issue(self.b,'103',None,'cards','feat')
+        self.assertEqual(registry_read(self.b)[0],first['registry_sha'])
     def test_pilot_issue_create_ambiguous_no_mutation(self):
         self.init_registry()
         with patch('workflow.gh') as mock:
