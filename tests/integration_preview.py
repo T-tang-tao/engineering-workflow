@@ -62,10 +62,50 @@ def main():
                 project=Path(tmp)/'upgrade-project'
                 project.mkdir()
                 git(project,'init','-q')
-                subprocess.run([sys.executable,str(legacy/'install.py'),'--repo',str(project)],check=True)
+                installed=json.loads(subprocess.check_output(
+                    [sys.executable,str(legacy/'install.py'),'--repo',str(project)],text=True))
+                names=installed['created']
+                if not names or len(set(names))!=len(names):
+                    raise RuntimeError('Legacy installer did not report distinct installed files')
+                original={name:(project/name).read_bytes() for name in names}
+                manifest_path=project/'.engineering/install-manifest.json'
+                if manifest_path.exists():
+                    raise RuntimeError('Expected manifest-free legacy baseline')
                 sentinel=project/'unmanaged.txt'
                 sentinel.write_text('preserve project data')
                 installer=[sys.executable,str(distribution/'install.py'),'--repo',str(project)]
+
+                def reject_without_adoption(args, expected):
+                    result=subprocess.run([*installer,*args],capture_output=True,text=True)
+                    if result.returncode!=1 or expected not in result.stderr:
+                        raise RuntimeError('Expected safe refusal: '+result.stderr)
+                    if manifest_path.exists():
+                        raise RuntimeError('Refused operation created an ownership manifest')
+
+                # Never silently claim or overwrite a legacy installation.
+                reject_without_adoption(['--upgrade','--dry-run'],'Existing file differs')
+                if any((project/name).read_bytes()!=data for name,data in original.items()):
+                    raise RuntimeError('Refused upgrade changed legacy files')
+                adopt=['--adopt-legacy',str(legacy)]
+                for name in names:
+                    adopt.extend(['--adopt-file',name])
+
+                # A modified legacy file must block the entire attestation.
+                changed=project/names[-1]
+                changed.write_bytes(original[names[-1]]+b'\\nuser modification')
+                reject_without_adoption(adopt,'Legacy file missing or differs')
+                if changed.read_bytes()!=original[names[-1]]+b'\\nuser modification':
+                    raise RuntimeError('Refused adoption modified a user file')
+                changed.write_bytes(original[names[-1]])
+
+                preview=json.loads(subprocess.check_output([*installer,*adopt,'--dry-run'],text=True))
+                if set(preview['adopted'])!=set(names) or manifest_path.exists():
+                    raise RuntimeError('Legacy adoption preview is incomplete or mutated state')
+                subprocess.run([*installer,*adopt],check=True)
+                owned=json.loads(manifest_path.read_text())['files']
+                expected={name:hashlib.sha256(data).hexdigest() for name,data in original.items()}
+                if owned!=expected or any((project/name).read_bytes()!=data for name,data in original.items()):
+                    raise RuntimeError('Legacy adoption changed files or claimed unintended paths')
                 subprocess.run([*installer,'--upgrade','--dry-run'],check=True)
                 subprocess.run([*installer,'--upgrade'],check=True)
                 upgraded=json.loads((project/'.engineering/install-manifest.json').read_text())['files']
