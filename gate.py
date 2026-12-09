@@ -1,0 +1,42 @@
+"""Read-only validation of a same-repository task PR from trusted base code.
+Does not authorize merges, authenticate claim owners, or run PR code.
+"""
+import argparse, json, re, sys
+from pathlib import Path
+from eng import WorkflowError, remote_sha, resolve, claim_ref
+from protocol import REGISTRY, registry_read, read_record
+
+def check_event(repo,event,release_policy=None):
+    pr=event['pull_request']; identity=event['repository']['full_name']
+    if pr['head']['repo']['full_name']!=identity or pr['base']['repo']['full_name']!=identity:
+        raise WorkflowError('Cross-repository PR unsupported by pilot gate')
+    head=pr['head']['ref']; base=pr['base']['ref']; sha=pr['head']['sha']
+    if not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})',sha): raise WorkflowError('Invalid event head SHA')
+    rev,config=registry_read(repo)
+    versions=[v for v,b in config['versions'].items() if b==head]
+    if versions:
+        version=versions[0]
+        allowed=(release_policy or {}).get('release_targets',{})
+        if not isinstance(allowed,dict) or allowed.get(version)!=base or base not in config['protected']:
+            raise WorkflowError('Version promotion requires explicit trusted base release policy')
+        from workflow import verify_version
+        status=verify_version(repo,version)
+        if not status['all_integrated'] or status['version_sha']!=sha or remote_sha(repo,REGISTRY)!=rev:
+            raise WorkflowError('Version incomplete, stale or registry changed')
+        return {'valid':True,'type':'version','version':version,'head':sha,'base':base,'note':'Ancestry only; human acceptance and tests still required'}
+    plan=resolve(repo,config,branch=head)
+    if base!=plan['pr_target']: raise WorkflowError('Wrong target branch')
+    claim_sha,record=read_record(repo,claim_ref(plan['task']))
+    if record.get('issue')!=plan['task'] or record.get('published',{}).get('head')!=sha or record['published'].get('base')!=base:
+        raise WorkflowError('Head lacks matching published checkpoint')
+    if remote_sha(repo,'refs/heads/'+head)!=sha: raise WorkflowError('Event head is stale')
+    if remote_sha(repo,REGISTRY)!=rev or remote_sha(repo,claim_ref(plan['task']))!=claim_sha: raise WorkflowError('Registry or claim changed')
+    return {'valid':True,'issue':plan['task'],'head':sha,'base':base,'claim_sha':claim_sha,'registry_sha':rev}
+
+def main():
+    p=argparse.ArgumentParser(); p.add_argument('--repo',default='.'); p.add_argument('--event',required=True); p.add_argument('--release-policy'); a=p.parse_args()
+    try:
+        policy=json.loads(Path(a.release_policy).read_text()) if a.release_policy else None
+        print(json.dumps(check_event(a.repo,json.loads(Path(a.event).read_text()),policy))); return 0
+    except (WorkflowError,KeyError,TypeError,ValueError,OSError) as e: print(f'Engineering gate: {e}',file=sys.stderr); return 1
+if __name__=='__main__': sys.exit(main())
