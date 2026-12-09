@@ -1,0 +1,46 @@
+"""CI-only integration rehearsal of exact task snapshots. No remote writes."""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def git(repo, *args):
+    return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+
+
+def main():
+    spec = json.loads((ROOT / 'tests/integration-preview.json').read_text())
+    base = spec['base']
+    acceptance = git(ROOT, 'rev-parse', 'HEAD')
+    for pr in spec['tasks']:
+        ref = 'refs/heads/' + pr['branch']
+        git(ROOT, 'fetch', '--no-tags', 'origin', ref)
+        if git(ROOT, 'rev-parse', 'FETCH_HEAD') != pr['sha']:
+            raise RuntimeError(f"PR #{pr['number']} head changed; refresh reviewed pins")
+    git(ROOT, 'fetch', '--no-tags', 'origin', 'refs/heads/version/v1.0.0')
+    if git(ROOT, 'rev-parse', 'FETCH_HEAD') != base:
+        raise RuntimeError('Version base changed; refresh integration snapshot')
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / 'candidate'
+        git(ROOT, 'worktree', 'add', '--detach', str(work), base)
+        try:
+            git(work, 'config', 'user.name', 'Integration rehearsal')
+            git(work, 'config', 'user.email', 'integration@example.invalid')
+            for pr in [*spec['tasks'], {'number': 18, 'sha': acceptance}]:
+                print(f"Rehearsing PR #{pr['number']} at {pr['sha']}", flush=True)
+                subprocess.run(['git', '-C', str(work), '-c', 'commit.gpgsign=false',
+                                'merge', '--no-ff', '--no-edit', pr['sha']], check=True)
+            print('Synthetic candidate:', git(work, 'rev-parse', 'HEAD'), flush=True)
+            subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v'],
+                           cwd=work, check=True)
+        finally:
+            # Disposable worktree only, not the checked-out task or version refs.
+            git(ROOT, 'worktree', 'remove', '--force', str(work))
+
+
+if __name__ == '__main__':
+    main()

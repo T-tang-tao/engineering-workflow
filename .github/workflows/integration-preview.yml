@@ -1,0 +1,26 @@
+name: V1 integration preview (disposable)
+on:
+  push:
+    branches: ['feat/ew-008-acceptance']
+  pull_request:
+    branches: ['version/v1.0.0']
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  combined:
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/ew-008-acceptance')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Merge pinned candidates in temporary worktree (no push)
+        run: python3 tests/integration_preview.py

@@ -1,0 +1,40 @@
+{
+  "base": "d1a16358630e8fc3bfcbe7bf1a5e129d22891c5c",
+  "tasks": [
+    {
+      "number": 11,
+      "branch": "feat/ew-007-distribution",
+      "sha": "ff8eac758d0108c06e51f54728d1feaf0a9eb2c8"
+    },
+    {
+      "number": 12,
+      "branch": "feat/ew-002-resolver",
+      "sha": "61a3188d2026f11125da96db6623e70b325282b3"
+    },
+    {
+      "number": 13,
+      "branch": "feat/ew-004-workspace",
+      "sha": "5971618d996b12570f4c09865378381c198623dd"
+    },
+    {
+      "number": 14,
+      "branch": "feat/ew-006-release",
+      "sha": "5228884fd6d99a909167c088f0ca671c07323a8d"
+    },
+    {
+      "number": 15,
+      "branch": "feat/ew-005-ci-gates",
+      "sha": "40f2db1d8456ff10e6d89ba7323cd6ea0b231b95"
+    },
+    {
+      "number": 16,
+      "branch": "feat/ew-003-distributed-claims",
+      "sha": "24a2a0e130fd06f0c6353bf7511b390a81fbe846"
+    },
+    {
+      "number": 17,
+      "branch": "feat/ew-001-upstream",
+      "sha": "2bda9559972686cc6a9a7368adbbff908f2c0f28"
+    }
+  ]
+}
