@@ -8,6 +8,8 @@ import os
 import subprocess
 import sys
 import stat
+import signal
+import math
 from pathlib import Path
 
 
@@ -176,8 +178,34 @@ def runtime_status(repo, branch):
             'note': 'Cooperative lock snapshot only; not proof that all processes have stopped, or authorization to remove resources.'}
 
 
-def run_runtime(repo, branch, ports, command):
+def _wait_command(command, cwd, env, lock, timeout):
+    # Isolate the foreground process group; never signal a PID read from disk.
+    child = subprocess.Popen(command, cwd=cwd, env=env, shell=False,
+                             pass_fds=(lock,), start_new_session=True)
+    try:
+        return child.wait(timeout=timeout)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        interrupted = sys.exc_info()[0] is KeyboardInterrupt
+        # Keep the group leader unreaped until signalling to avoid PID reuse.
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        # Do not reap the leader during the grace period.
+        import time
+        time.sleep(0.5)
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        return 130 if interrupted else 124
+
+
+def run_runtime(repo, branch, ports, command, timeout=None):
     """Run an explicit foreground command under a cooperative workspace lock."""
+    if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+        raise WorkspaceError('Timeout must be positive and finite')
     if not command or not command[0]:
         raise WorkspaceError('Expected a foreground command')
     try:
@@ -209,9 +237,12 @@ def run_runtime(repo, branch, ports, command):
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('EW_PORT_')}
             env.update(plan['env'])
-            result = subprocess.run(command, cwd=plan['workspace'], env=env,
-                                    shell=False, pass_fds=(lock,), check=False)
-            return result.returncode if result.returncode >= 0 else 128 - result.returncode
+            if timeout is None:
+                result = subprocess.run(command, cwd=plan['workspace'], env=env,
+                                        shell=False, pass_fds=(lock,), check=False).returncode
+            else:
+                result = _wait_command(command, plan['workspace'], env, lock, timeout)
+            return result if result >= 0 else 128 - result
         finally:
             # Do not unlink the persistent lock file, which could split lock ownership.
             os.close(lock)
@@ -226,9 +257,12 @@ def main():
     parser.add_argument('--runtime', action='store_true', help='Plan isolated local runtime paths')
     parser.add_argument('--runtime-status', action='store_true', help='Probe the existing foreground lock without writing')
     parser.add_argument('--port', action='append', default=[], metavar='NAME=NUMBER')
+    parser.add_argument('--timeout', type=float, help='Optional foreground process-group timeout in seconds')
     parser.add_argument('--run', nargs=argparse.REMAINDER, metavar='COMMAND',
                         help='Run a trusted foreground command; this option must be last')
     args = parser.parse_args()
+    if args.timeout is not None and args.run is None:
+        parser.error('--timeout requires --run')
     if args.runtime_status and (args.runtime or args.port or args.run is not None):
         parser.error('--runtime-status is a standalone read-only operation')
     if args.run is not None and not args.runtime:
@@ -237,7 +271,7 @@ def main():
         parser.error('--port requires --runtime')
     try:
         if args.run is not None:
-            return run_runtime(args.repo, args.branch, args.port, args.run)
+            return run_runtime(args.repo, args.branch, args.port, args.run, args.timeout)
         if args.runtime_status:
             print(json.dumps(runtime_status(args.repo, args.branch), indent=2))
             return 0

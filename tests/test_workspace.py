@@ -171,6 +171,19 @@ class WorkspaceTests(unittest.TestCase):
             runtime_status(self.repo, 'main')
         self.assertEqual(target.read_text(), 'unchanged')
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_timeout_terminates_foreground_and_releases_lock(self):
+        code = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(60)"
+        self.assertEqual(run_runtime(self.repo,'main',[],[sys.executable,'-c',code],timeout=0.2),124)
+        self.assertEqual(runtime_status(self.repo,'main')['foreground_lock'],'idle')
+        self.assertEqual(run_runtime(self.repo,'main',[],[sys.executable,'-c','pass'],timeout=5),0)
+
+    def test_invalid_timeout_does_not_initialize_runtime(self):
+        for timeout in (0,-1,float('inf'),float('nan')):
+            with self.assertRaisesRegex(WorkspaceError,'positive and finite'):
+                run_runtime(self.repo,'main',[],[sys.executable,'-c','pass'],timeout=timeout)
+        self.assertEqual(runtime_status(self.repo,'main')['foreground_lock'],'not_initialized')
+
     def test_invalid_branch_rejected(self):
         with self.assertRaises(WorkspaceError):
             inspect_workspace(self.repo, '--all')
