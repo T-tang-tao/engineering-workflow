@@ -178,6 +178,33 @@ def runtime_status(repo, branch):
             'note': 'Cooperative lock snapshot only; not proof that all processes have stopped, or authorization to remove resources.'}
 
 
+def _signal_group(pgid, sig):
+    """Signal a process group whose leader has not been reaped by its owner."""
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        return
+    except PermissionError as exc:
+        # Darwin may return EPERM for a group containing only zombies.
+        # Do not treat a real permission failure as successful cleanup.
+        if sys.platform == 'darwin':
+            try:
+                output = subprocess.check_output(
+                    ['/bin/ps', '-axo', 'pgid=,stat='], text=True)
+                members = []
+                for line in output.splitlines():
+                    fields = line.split()
+                    if len(fields) != 2 or not fields[0].isdigit():
+                        raise ValueError('Unexpected process table row')
+                    if int(fields[0]) == pgid:
+                        members.append(fields[1])
+                if output.strip() and all(state.startswith('Z') for state in members):
+                    return
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+        raise WorkspaceError(f'Cannot signal runtime process group with {sig.name}: {exc}') from exc
+
+
 def _wait_command(command, cwd, env, lock, timeout):
     # Isolate the foreground process group; never signal a PID read from disk.
     child = subprocess.Popen(command, cwd=cwd, env=env, shell=False,
@@ -187,17 +214,11 @@ def _wait_command(command, cwd, env, lock, timeout):
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
         interrupted = sys.exc_info()[0] is KeyboardInterrupt
         # Keep the group leader unreaped until signalling to avoid PID reuse.
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        _signal_group(child.pid, signal.SIGTERM)
         # Do not reap the leader during the grace period.
         import time
         time.sleep(0.5)
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _signal_group(child.pid, signal.SIGKILL)
         child.wait()
         return 130 if interrupted else 124
 
