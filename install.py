@@ -56,12 +56,24 @@ def write_target(root,name,data,expected):
             tmp.unlink(missing_ok=True)
 
 
+def unique_json_object(pairs):
+    """Reject ambiguous ownership declarations at every JSON object level."""
+    result={}
+    for key,value in pairs:
+        if key in result:
+            raise ValueError('duplicate manifest key')
+        result[key]=value
+    return result
+
+
 def load_manifest(root):
     raw=read_target(root,MANIFEST)
     if raw is None:
         return None,{}
     try:
-        manifest=json.loads(raw)
+        manifest=json.loads(raw,object_pairs_hook=unique_json_object)
+        if not isinstance(manifest,dict) or set(manifest)!={'schema','files'}:
+            raise ValueError('invalid manifest shape')
         owned=manifest['files']
         if type(manifest['schema']) is not int or manifest['schema']!=1 or not isinstance(owned,dict) or any(
             name not in sources() or not isinstance(value,str) or
