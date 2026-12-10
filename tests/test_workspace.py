@@ -253,6 +253,31 @@ class WorkspaceTests(unittest.TestCase):
             runner.stdout.close()
             runner.stderr.close()
 
+    def test_darwin_zombie_group_permission_error_is_not_cleanup_failure(self):
+        import signal
+        from unittest.mock import patch
+        from workspace import _signal_group
+
+        for table in ('123 Z\\n456 S\\n', '123 ZN\\n123 Z+\\n', '456 R\\n'):
+            with self.subTest(table=table), patch('workspace.sys.platform', 'darwin'), \\
+                    patch('workspace.os.killpg', side_effect=PermissionError(1, 'denied')), \\
+                    patch('workspace.subprocess.check_output', return_value=table):
+                _signal_group(123, signal.SIGKILL)
+
+    def test_signal_permission_errors_fail_closed_for_live_or_unknown_members(self):
+        import signal
+        from unittest.mock import patch
+        from workspace import _signal_group
+
+        for platform, table in (('darwin', '123 Z\\n123 S\\n'), ('darwin', ''),
+                                ('darwin', 'unexpected row\\n'), ('linux', '123 Z\\n')):
+            with self.subTest(platform=platform, table=table), \\
+                    patch('workspace.sys.platform', platform), \\
+                    patch('workspace.os.killpg', side_effect=PermissionError(1, 'denied')), \\
+                    patch('workspace.subprocess.check_output', return_value=table), \\
+                    self.assertRaisesRegex(WorkspaceError, 'Cannot signal runtime process group'):
+                _signal_group(123, signal.SIGKILL)
+
     def test_invalid_timeout_does_not_initialize_runtime(self):
         for timeout in (0,-1,float('inf'),float('nan')):
             with self.assertRaisesRegex(WorkspaceError,'positive and finite'):
