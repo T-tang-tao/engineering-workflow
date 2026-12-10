@@ -89,6 +89,29 @@ class InstallLifecycle(unittest.TestCase):
         with self.assertRaises(WorkflowError): install.install(self.root,upgrade=True)
         self.assertFalse(self.dest.exists())
 
+    def test_ambiguous_manifest_blocks_upgrade_and_uninstall(self):
+        install.install(self.root)
+        path=self.root/install.MANIFEST
+        before=self.dest.read_bytes()
+        checksum=install.digest(before)
+        entries=json.dumps({self.name:checksum})
+        duplicate_entry=json.dumps(self.name)+':'+json.dumps(checksum)
+        cases=[
+            '{"schema":2,"schema":1,"files":'+entries+'}',
+            '{"schema":1,"files":{},"files":'+entries+'}',
+            '{"schema":1,"files":{'+duplicate_entry+','+duplicate_entry+'}}',
+            '{"schema":1,"files":'+entries+',"unknown":true}',
+        ]
+        for raw in cases:
+            with self.subTest(raw=raw):
+                path.write_text(raw)
+                for action in (lambda:install.install(self.root,upgrade=True),
+                               lambda:install.uninstall(self.root)):
+                    with self.assertRaisesRegex(WorkflowError,'Invalid installation manifest'):
+                        action()
+                    self.assertEqual(self.dest.read_bytes(),before)
+                    self.assertEqual(path.read_text(),raw)
+
     def test_missing_managed_file_is_not_silently_recreated(self):
         install.install(self.root); self.dest.unlink()
         with self.assertRaises(WorkflowError): install.install(self.root,upgrade=True)
