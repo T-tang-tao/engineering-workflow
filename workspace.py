@@ -94,8 +94,15 @@ def plan_runtime(repo, branch, ports=()):
             raise WorkspaceError('Runtime path is a symlink; inspect manually')
     if runtime.exists() and not runtime.is_dir():
         raise WorkspaceError('Runtime directory path is occupied')
-    if database.exists() and not database.is_file():
-        raise WorkspaceError('Database path is not a regular file')
+    try:
+        database_stat = database.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(database_stat.st_mode):
+            raise WorkspaceError('Database path is not a regular file')
+        if database_stat.st_nlink != 1:
+            raise WorkspaceError('Database path has hard links; inspect manually')
     namespace = hashlib.sha256(os.fsencode(str(gitdir))).hexdigest()[:24]
     env = {'EW_RUNTIME_DIR': str(runtime),
            'EW_DATABASE_PATH': str(database),
