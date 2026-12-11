@@ -85,6 +85,30 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(Path(b['EW_RUNTIME_DIR']).exists())
         self.assertEqual(a, plan_runtime(self.repo, 'main')['env'])
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_runtime_rejects_shared_database_hardlinks(self):
+        self.add_worktree()
+        first = Path(plan_runtime(self.repo, 'main')['env']['EW_DATABASE_PATH'])
+        second = Path(plan_runtime(self.repo, 'feat/6-workspace')['env']['EW_DATABASE_PATH'])
+        first.parent.mkdir()
+        second.parent.mkdir()
+        first.write_bytes(b'preserve original database')
+        os.link(first, second)
+        for branch in ('main', 'feat/6-workspace'):
+            with self.subTest(branch=branch):
+                with self.assertRaisesRegex(WorkspaceError, 'hard links'):
+                    plan_runtime(self.repo, branch)
+                with self.assertRaisesRegex(WorkspaceError, 'hard links'):
+                    run_runtime(self.repo, branch, [], [sys.executable, '-c', 'raise SystemExit(99)'])
+        self.assertEqual(first.read_bytes(), b'preserve original database')
+        self.assertEqual(second.read_bytes(), first.read_bytes())
+        self.assertTrue(first.samefile(second))
+        self.assertFalse((first.parent / 'foreground.lock').exists())
+        self.assertFalse((second.parent / 'foreground.lock').exists())
+        second.unlink()  # Test fixture only; the runtime never removes user files.
+        self.assertEqual(plan_runtime(self.repo, 'main')['env']['EW_DATABASE_PATH'], str(first))
+        self.assertEqual(first.read_bytes(), b'preserve original database')
+
     def test_runtime_port_conflict_and_validation(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(('127.0.0.1', 0))
