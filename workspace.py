@@ -10,6 +10,8 @@ import sys
 import stat
 import signal
 import math
+import select
+import time
 from pathlib import Path
 
 
@@ -212,22 +214,54 @@ def _signal_group(pgid, sig):
         raise WorkspaceError(f'Cannot signal runtime process group with {sig.name}: {exc}') from exc
 
 
+_FOREGROUND_SUPERVISOR = '''
+import os, subprocess, sys
+lock, status = map(int, sys.argv[1:3])
+try:
+    result = subprocess.call(sys.argv[3:], shell=False, pass_fds=(lock,))
+except OSError as exc:
+    print(str(exc), file=sys.stderr)
+    result = 1
+os.write(status, str(result).encode('ascii'))
+'''
+
+
 def _wait_command(command, cwd, env, lock, timeout):
-    # Isolate the foreground process group; never signal a PID read from disk.
-    child = subprocess.Popen(command, cwd=cwd, env=env, shell=False,
-                             pass_fds=(lock,), start_new_session=True)
+    # A private supervisor owns the process group and reports the actual
+    # command's exit status without requiring us to reap the group leader.
+    # This also works on macOS Python versions without os.waitid/WNOWAIT.
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise WorkspaceError('Runtime requires exclusive child reaping (default SIGCHLD)')
+    read_fd, write_fd = os.pipe()
     try:
-        return child.wait(timeout=timeout)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
-        interrupted = sys.exc_info()[0] is KeyboardInterrupt
-        # Keep the group leader unreaped until signalling to avoid PID reuse.
-        _signal_group(child.pid, signal.SIGTERM)
-        # Do not reap the leader during the grace period.
-        import time
-        time.sleep(0.5)
-        _signal_group(child.pid, signal.SIGKILL)
-        child.wait()
-        return 130 if interrupted else 124
+        try:
+            child = subprocess.Popen(
+                [sys.executable, '-I', '-S', '-c', _FOREGROUND_SUPERVISOR,
+                 str(lock), str(write_fd), *command], cwd=cwd, env=env,
+                shell=False, pass_fds=(lock, write_fd), start_new_session=True)
+        finally:
+            os.close(write_fd)
+        result = None
+        try:
+            ready, _, _ = select.select([read_fd], [], [], timeout)
+            if not ready:
+                result = 124
+            else:
+                payload = os.read(read_fd, 64)
+                if payload:
+                    result = int(payload.decode('ascii'))
+        except KeyboardInterrupt:
+            result = 130
+        finally:
+            # The supervisor is still our unreaped child, even on normal
+            # command exit or pipe EOF. Do not poll/wait before signalling.
+            _signal_group(child.pid, signal.SIGTERM)
+            time.sleep(0.5)
+            _signal_group(child.pid, signal.SIGKILL)
+            supervisor_status = child.wait()
+        return supervisor_status if result is None else result
+    finally:
+        os.close(read_fd)
 
 
 def run_runtime(repo, branch, ports, command, timeout=None):
