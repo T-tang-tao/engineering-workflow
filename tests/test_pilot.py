@@ -6,7 +6,7 @@ from eng import claim, start, resolve, git, WorkflowError, remote_sha, claim_ref
 from protocol import registry_read, register, handoff, REGISTRY
 from workflow import (version_create, claim_status, resume, publish, verify_version,
                       register_issue, create_issue, open_pr)
-from gate import check_event
+from gate import check_event, verify_live_pr
 from install import install
 
 class Pilot(Integration):
@@ -58,13 +58,71 @@ class Pilot(Integration):
         with self.assertRaises(WorkflowError): publish(w,101,p['claim_sha'])
         with self.assertRaises(WorkflowError): resume(w,101,p['claim_sha'])
     def event(self,plan,p):
-        return {'repository':{'full_name':'example/repo'},'pull_request':{'head':{'repo':{'full_name':'example/repo'},'ref':plan['branch'],'sha':p['head_sha']},'base':{'repo':{'full_name':'example/repo'},'ref':plan['base']}}}
+        return {'repository':{'full_name':'example/repo'},'pull_request':{'head':{'repo':{'full_name':'example/repo'},'ref':plan['branch'],'sha':p['head_sha']},'base':{'repo':{'full_name':'example/repo'},'ref':plan['base'],'sha':remote_sha(self.b,'refs/heads/'+plan['base'])}}}
     def test_pilot_gate_actual_event(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p)
         self.assertTrue(check_event(self.b,event)['valid'])
         for base in ['master','version/v0.5.1']:
             event['pull_request']['base']['ref']=base
             with self.assertRaises(WorkflowError): check_event(self.b,event)
+    def test_pilot_gate_rejects_live_pr_changes(self):
+        import copy
+        c,plan,w,p=self.published_task()
+        event=self.event(plan,p)
+        event['number']=101
+        live=copy.deepcopy(event['pull_request'])
+        live.update(number=101,state='open')
+        verify_live_pr(event,live)
+        for side,key,value in (
+                ('base','ref','master'),
+                ('base','sha','0'*40),
+                ('head','ref','feat/other'),
+                ('head','sha','0'*40),
+                ('head','repo',{'full_name':'other/fork'})):
+            changed=copy.deepcopy(live)
+            changed[side][key]=value
+            with self.subTest(side=side,key=key):
+                with self.assertRaisesRegex(WorkflowError,'Live PR .* changed'):
+                    verify_live_pr(event,changed)
+        for key,value in (('state','closed'),('number',102)):
+            changed=copy.deepcopy(live)
+            changed[key]=value
+            with self.assertRaisesRegex(WorkflowError,'same open pull request'):
+                verify_live_pr(event,changed)
+    def test_pilot_gate_stale_base(self):
+        c,plan,w,p=self.published_task(); event=self.event(plan,p)
+        original=event['pull_request']['base']['sha']
+        self.assertEqual(check_event(self.b,event)['base_sha'],original)
+        git(w,'push','origin','HEAD:refs/heads/'+plan['base'])
+        with self.assertRaisesRegex(WorkflowError,'Event base is stale'): check_event(self.b,event)
+        fresh=self.event(plan,p)
+        self.assertEqual(check_event(self.b,fresh)['base_sha'],p['head_sha'])
+    def test_pilot_gate_rejects_head_change_during_validation(self):
+        from unittest.mock import patch
+        c,plan,w,p=self.published_task()
+        event=self.event(plan,p)
+        task_ref='refs/heads/'+plan['branch']
+        git(w,'commit','--allow-empty','-m','fix: concurrent update')
+        changed=False
+        def changing_remote(repo,ref):
+            nonlocal changed
+            sha=remote_sha(repo,ref)
+            if ref==task_ref and not changed:
+                changed=True
+                git(w,'push','origin','HEAD:'+task_ref)
+            return sha
+        with patch('gate.remote_sha',side_effect=changing_remote):
+            with self.assertRaisesRegex(WorkflowError,'Remote snapshot changed'):
+                check_event(self.b,event)
+        self.assertTrue(changed)
+
+    def test_pilot_gate_missing_or_invalid_base_sha(self):
+        c,plan,w,p=self.published_task(); event=self.event(plan,p)
+        for invalid in (None,'bad',123):
+            event['pull_request']['base']['sha']=invalid
+            with self.assertRaisesRegex(WorkflowError,'Invalid event base SHA'): check_event(self.b,event)
+        del event['pull_request']['base']['sha']
+        with self.assertRaisesRegex(WorkflowError,'Invalid event base SHA'): check_event(self.b,event)
     def test_pilot_gate_fork_and_unpublished(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p); event['pull_request']['head']['repo']['full_name']='other/fork'
         with self.assertRaises(WorkflowError): check_event(self.b,event)
@@ -78,6 +136,7 @@ class Pilot(Integration):
     def test_pilot_release_gate(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p)
         event['pull_request']['head']['ref']=plan['base']; event['pull_request']['base']['ref']='master'
+        event['pull_request']['base']['sha']=remote_sha(self.b,'refs/heads/master')
         policy={'release_targets':{'v0.6.0':'master'}}
         with self.assertRaises(WorkflowError): check_event(self.b,event,policy)
         git(w,'push','origin','HEAD:refs/heads/'+plan['base'])
@@ -85,6 +144,22 @@ class Pilot(Integration):
         self.assertEqual(check_event(self.b,event,policy)['type'],'version')
         event['pull_request']['base']['ref']='dev'
         with self.assertRaises(WorkflowError): check_event(self.b,event,policy)
+    def test_pilot_release_gate_rejects_unreconciled_hotfix(self):
+        c,plan,w,p=self.published_task()
+        git(w,'push','origin','HEAD:refs/heads/'+plan['base'])
+        event=self.event(plan,p)
+        event['pull_request']['head']['ref']=plan['base']
+        event['pull_request']['base']['ref']='master'
+        event['pull_request']['base']['sha']=remote_sha(self.b,'refs/heads/master')
+        policy={'release_targets':{'v0.6.0':'master'}}
+        self.assertTrue(check_event(self.b,event,policy)['valid'])
+        git(self.a,'commit','--allow-empty','-m','fix: stable hotfix')
+        git(self.a,'push','origin','HEAD:refs/heads/master')
+        event['pull_request']['base']['sha']=remote_sha(self.b,'refs/heads/master')
+        with self.assertRaisesRegex(WorkflowError,'unreconciled commits'):
+            check_event(self.b,event,policy)
+        self.assertEqual(remote_sha(self.b,'refs/heads/'+plan['base']),p['head_sha'])
+
     def test_pilot_offline_fails_closed(self):
         c,plan,w,p=self.published_task()
         git(self.a,'remote','set-url','origin',str(self.root/'unreachable.git'))
