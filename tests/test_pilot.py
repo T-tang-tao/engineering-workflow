@@ -6,7 +6,7 @@ from eng import claim, start, resolve, git, WorkflowError, remote_sha, claim_ref
 from protocol import registry_read, register, handoff, REGISTRY
 from workflow import (version_create, claim_status, resume, publish, verify_version,
                       register_issue, create_issue, open_pr)
-from gate import check_event
+from gate import check_event, verify_live_pr
 from install import install
 
 class Pilot(Integration):
@@ -65,6 +65,30 @@ class Pilot(Integration):
         for base in ['master','version/v0.5.1']:
             event['pull_request']['base']['ref']=base
             with self.assertRaises(WorkflowError): check_event(self.b,event)
+    def test_pilot_gate_rejects_live_pr_changes(self):
+        import copy
+        c,plan,w,p=self.published_task()
+        event=self.event(plan,p)
+        event['number']=101
+        live=copy.deepcopy(event['pull_request'])
+        live.update(number=101,state='open')
+        verify_live_pr(event,live)
+        for side,key,value in (
+                ('base','ref','master'),
+                ('base','sha','0'*40),
+                ('head','ref','feat/other'),
+                ('head','sha','0'*40),
+                ('head','repo',{'full_name':'other/fork'})):
+            changed=copy.deepcopy(live)
+            changed[side][key]=value
+            with self.subTest(side=side,key=key):
+                with self.assertRaisesRegex(WorkflowError,'Live PR .* changed'):
+                    verify_live_pr(event,changed)
+        for key,value in (('state','closed'),('number',102)):
+            changed=copy.deepcopy(live)
+            changed[key]=value
+            with self.assertRaisesRegex(WorkflowError,'same open pull request'):
+                verify_live_pr(event,changed)
     def test_pilot_gate_stale_base(self):
         c,plan,w,p=self.published_task(); event=self.event(plan,p)
         original=event['pull_request']['base']['sha']

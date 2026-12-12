@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   statuses: write
+  pull-requests: read
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -20,6 +21,7 @@ jobs:
       - name: Validate and post status on exact PR head
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -27,6 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
           [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" ]]
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -36,6 +39,14 @@ jobs:
           [[ ${#context} -le 100 ]]
           gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=pending -f context="$context" -f description='Checking task route' >/dev/null
           state=failure
-          if python3 .engineering/bin/gate.py --event "$GITHUB_EVENT_PATH" --release-policy .engineering/release-policy.json; then state=success; fi
+          live_pr="$(mktemp)"
+          trap 'rm -f "$live_pr"' EXIT
+          # Fetch the live PR after checking remote refs; an event snapshot
+          # alone cannot detect retargeting of an otherwise unchanged head.
+          if python3 .engineering/bin/gate.py --event "$GITHUB_EVENT_PATH" --release-policy .engineering/release-policy.json &&
+             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$live_pr" &&
+             python3 .engineering/bin/gate.py --event "$GITHUB_EVENT_PATH" --live-pr "$live_pr"; then
+            state=success
+          fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context="$context" -f description='Engineering task route (pilot)' >/dev/null
           [[ "$state" == success ]]
