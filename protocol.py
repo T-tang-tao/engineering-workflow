@@ -129,6 +129,7 @@ def recover_claim(repo, issue, claim_sha, checkpoint, recipient, notes, *, confi
                         'previous_claim':current,'kind':'operator-recovery'}}
     new=make_record(repo,payload,parent=current)
     cas_push(repo,ref,current,new)
-    if remote_sha(repo,task_ref)!=checkpoint or remote_sha(repo,REGISTRY)!=rev:
+    if (remote_sha(repo,task_ref)!=checkpoint or remote_sha(repo,REGISTRY)!=rev or
+            remote_sha(repo,ref)!=new):
         raise WorkflowError('Recovery claim updated but remote snapshot changed; inspect status')
     return {'claim_sha':new,**payload}

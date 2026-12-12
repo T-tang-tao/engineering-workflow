@@ -95,6 +95,22 @@ class ClaimSafety(BaseFixture):
             recover_claim(self.b,101,p['claim_sha'],p['head_sha'],'machine-b','stopped',confirmed=True)
         self.assertEqual(claim_status(self.b,101)['claim_sha'],p['claim_sha'])
 
+    def test_recovery_detects_consecutive_claim_transfer(self):
+        plan,w,p=self.published()
+        def raced(repo,ref,old,new):
+            cas_push(repo,ref,old,new)
+            with patch('protocol.cas_push', wraps=cas_push):
+                recover_claim(self.a,101,new,p['head_sha'],'machine-c',
+                              'second operator recovery',confirmed=True)
+        with patch('protocol.cas_push',side_effect=raced):
+            with self.assertRaisesRegex(WorkflowError,'Recovery claim updated'):
+                recover_claim(self.b,101,p['claim_sha'],p['head_sha'],'machine-b',
+                              'first operator recovery',confirmed=True)
+        status=claim_status(self.b,101)
+        self.assertEqual(status['record']['owner'],'machine-c')
+        self.assertEqual(status['record']['published']['head'],p['head_sha'])
+        self.assertEqual(remote_sha(self.b,'refs/heads/'+plan['branch']),p['head_sha'])
+
 for name in dir(BaseFixture):
     if name.startswith('test_'): setattr(ClaimSafety,name,None)
 del BaseFixture
