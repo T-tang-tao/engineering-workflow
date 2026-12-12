@@ -187,6 +187,24 @@ def runtime_status(repo, branch):
             'note': 'Cooperative lock snapshot only; not proof that all processes have stopped, or authorization to remove resources.'}
 
 
+def _group_has_live_members(pgid):
+    """Inspect only the owned process group while its leader is unreaped."""
+    try:
+        output = subprocess.check_output(['/bin/ps', '-axo', 'pgid=,stat='], text=True)
+        members = []
+        for line in output.splitlines():
+            fields = line.split()
+            if len(fields) != 2 or not fields[0].isdigit():
+                raise ValueError('Unexpected process table row')
+            if int(fields[0]) == pgid:
+                members.append(fields[1])
+        if not output.strip():
+            raise ValueError('Empty process table')
+        return any(not state.startswith('Z') for state in members)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise WorkspaceError(f'Cannot inspect runtime process group: {exc}') from exc
+
+
 def _signal_group(pgid, sig):
     """Signal a process group whose leader has not been reaped by its owner."""
     try:
@@ -195,21 +213,11 @@ def _signal_group(pgid, sig):
         return
     except PermissionError as exc:
         # Darwin may return EPERM for a group containing only zombies.
-        # Do not treat a real permission failure as successful cleanup.
         if sys.platform == 'darwin':
             try:
-                output = subprocess.check_output(
-                    ['/bin/ps', '-axo', 'pgid=,stat='], text=True)
-                members = []
-                for line in output.splitlines():
-                    fields = line.split()
-                    if len(fields) != 2 or not fields[0].isdigit():
-                        raise ValueError('Unexpected process table row')
-                    if int(fields[0]) == pgid:
-                        members.append(fields[1])
-                if output.strip() and all(state.startswith('Z') for state in members):
+                if not _group_has_live_members(pgid):
                     return
-            except (OSError, subprocess.SubprocessError, ValueError):
+            except WorkspaceError:
                 pass
         raise WorkspaceError(f'Cannot signal runtime process group with {sig.name}: {exc}') from exc
 
@@ -258,7 +266,17 @@ def _wait_command(command, cwd, env, lock, timeout):
             _signal_group(child.pid, signal.SIGTERM)
             time.sleep(0.5)
             _signal_group(child.pid, signal.SIGKILL)
-            supervisor_status = child.wait()
+            # killpg returns before the kernel finishes closing every
+            # descendant's descriptors. Keep the leader unreaped during
+            # this bounded check, so the group ID cannot be reused.
+            try:
+                deadline = time.monotonic() + 3
+                while _group_has_live_members(child.pid):
+                    if time.monotonic() >= deadline:
+                        raise WorkspaceError('Runtime process group did not quiesce after SIGKILL')
+                    time.sleep(0.02)
+            finally:
+                supervisor_status = child.wait()
         return supervisor_status if result is None else result
     finally:
         os.close(read_fd)
