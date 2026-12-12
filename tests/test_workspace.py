@@ -221,6 +221,43 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(target.read_text(), 'unchanged')
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX runtime only')
+    def test_normal_exit_cleans_descendants_and_preserves_exit_status(self):
+        import time
+        ready = self.root / 'normal-exit-ready'
+        stopped = self.root / 'normal-exit-stopped'
+        child_code = (
+            "import pathlib, signal, sys, time; "
+            "signal.signal(signal.SIGTERM, lambda *_: "
+            "(pathlib.Path(sys.argv[2]).touch(), sys.exit(0))); "
+            "pathlib.Path(sys.argv[1]).touch(); time.sleep(8)"
+        )
+        parent_code = (
+            "import pathlib, subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', sys.argv[1], *sys.argv[2:]], "
+            "close_fds=False); "
+            "deadline = time.monotonic() + 5; "
+            "exec('while not pathlib.Path(sys.argv[2]).exists() and "
+            "time.monotonic() < deadline: time.sleep(0.02)'); "
+            "sys.exit(7 if pathlib.Path(sys.argv[2]).exists() else 99)"
+        )
+        unrelated = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                     start_new_session=True)
+        try:
+            self.assertEqual(run_runtime(self.repo, 'main', [],
+                                         [sys.executable, '-c', parent_code,
+                                          child_code, str(ready), str(stopped)]), 7)
+            self.assertTrue(stopped.exists(), 'same-group descendant did not receive SIGTERM')
+            deadline = time.monotonic() + 3
+            while runtime_status(self.repo, 'main')['foreground_lock'] == 'busy' and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(runtime_status(self.repo, 'main')['foreground_lock'], 'idle')
+            self.assertIsNone(unrelated.poll(), 'unrelated session was terminated')
+            self.assertEqual(run_runtime(self.repo, 'main', [],
+                                         [sys.executable, '-c', 'pass']), 0)
+        finally:
+            unrelated.terminate()
+            unrelated.wait(timeout=5)
+
     def test_timeout_terminates_foreground_and_releases_lock(self):
         code = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(60)"
         self.assertEqual(run_runtime(self.repo,'main',[],[sys.executable,'-c',code],timeout=0.2),124)
