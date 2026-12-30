@@ -49,20 +49,47 @@ def registry_read(repo):
     if record.get('schema') != 1: raise WorkflowError('Unsupported registry schema')
     return sha, check_registry(repo,record['config'])
 
-def register(repo, issue, version, branch):
+def register(repo, issue, version, branch, *, existing_head=None):
     issue=str(issue)
     sha, config=registry_read(repo)
     desired={'version':version,'branch':branch}
-    if issue in config['tasks']:
-        if config['tasks'][issue] != desired: raise WorkflowError('Existing task mapping cannot be changed')
+    already=issue in config['tasks']
+    if already and config['tasks'][issue]!=desired:
+        raise WorkflowError('Existing task mapping cannot be changed')
+    if already and existing_head is None:
         return {'registry_sha':sha,'task':issue,'unchanged':True}
     config['tasks'][issue]=desired
     check_registry(repo,config)
-    if remote_sha(repo,'refs/heads/'+branch):
-        raise WorkflowError('Existing unregistered branch requires explicit migration (not implemented)')
-    new=make_record(repo,{'schema':1,'config':config},parent=sha)
+    ref='refs/heads/'+branch
+    head=remote_sha(repo,ref)
+    if existing_head is None:
+        if head: raise WorkflowError('Existing unregistered branch requires explicit migration')
+    else:
+        if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',existing_head) or head!=existing_head:
+            raise WorkflowError('Existing branch HEAD differs from explicit migration SHA')
+        base_ref='refs/heads/'+config['versions'][version]
+        base=remote_sha(repo,base_ref)
+        if not base: raise WorkflowError('Version base missing')
+        fetch_commit(repo,base_ref,base)
+        fetch_commit(repo,ref,head)
+        # Conservative migration: the selected version's current head must
+        # already be in the branch history. Never merge/rebase automatically.
+        from workflow import is_ancestor
+        if not is_ancestor(repo,base,head):
+            raise WorkflowError('Existing branch must contain current version HEAD; reconcile manually')
+        if remote_sha(repo,base_ref)!=base or remote_sha(repo,ref)!=head:
+            raise WorkflowError('Migration inputs changed; inspect and retry')
+    if already:
+        if remote_sha(repo,REGISTRY)!=sha: raise WorkflowError('Registry changed; inspect and retry')
+        return {'registry_sha':sha,'task':issue,'unchanged':True,'migration_head':head}
+    payload={'schema':1,'config':config,'nonce':uuid.uuid4().hex}
+    if existing_head is not None:
+        payload['migration']={'issue':issue,'branch':branch,'head':head,'base':base}
+    new=make_record(repo,payload,parent=sha)
     cas_push(repo,REGISTRY,sha,new)
-    return {'registry_sha':new,'task':issue,'unchanged':False}
+    if existing_head is not None and (remote_sha(repo,ref)!=head or remote_sha(repo,base_ref)!=base):
+        raise WorkflowError('Registry migration committed but refs changed; inspect mapping before proceeding')
+    return {'registry_sha':new,'task':issue,'unchanged':False,**({'migration_head':head} if existing_head is not None else {})}
 
 def handoff(repo, issue, claim_sha, recipient, notes):
     _, config=registry_read(repo); plan=resolve(repo,config,issue=str(issue))
