@@ -48,5 +48,25 @@ Optional workflow is a *template* to install on every managed trusted version an
 
 `version-verify` checks registered published task commits are ancestors of current version HEAD. It cannot prove tests passed, scope completeness, review or publish permission. Use merge-commit strategy for task PRs and keep task refs until acceptance. Manual integration and release only. No automatic issue closure; update issue state only after verified integration/acceptance per project policy.
 
+## Local runtime isolation planning
+
+Use the installed workspace helper to obtain task-local paths and check explicit ports:
+
+```sh
+python3 .engineering/bin/workspace.py --repo . --branch feat/101-cards --runtime --port APP=18081
+```
+
+The JSON `env` object contains a per-worktree runtime directory in Git metadata, a SQLite path, a process namespace label, and requested `EW_PORT_*` values. Paths and namespace differ between worktrees and independent clones; they are local and must not be published as shared metadata. The application must explicitly consume these variables, create its own directory, and bind the requested IPv4 loopback TCP port. The port check is a snapshot, not a lease: startup must handle bind failure. No process is launched or killed, no database is created, and no cleanup is performed. External database servers, UDP/IPv6, container isolation and owned-resource lifecycle still require project adapters.
+
+### Foreground runtime execution (POSIX)
+
+```sh
+python3 .engineering/bin/workspace.py --repo . --branch feat/101-cards --runtime --port APP=18081 --run python3 app.py
+```
+
+Explicitly selected trusted commands run in the selected worktree with its runtime environment and a per-worktree advisory flock. Concurrent cooperative launches fail closed. A private supervisor reports the command's exit status before the runner reaps the process-group leader. Normal exit, timeout and interruption trigger TERM followed by KILL for that group only; the runner checks that no live group members remain before reporting success. This works with Python 3.10+ on Linux/macOS and requires exclusive child reaping (default SIGCHLD, no external waiters). A descendant that changes process group or session is outside this cleanup scope. The lock descriptor is closed on exit; the lock file is intentionally retained. The child receives the lock descriptor so it may retain ownership if the launcher exits, provided it does not close inherited descriptors. Do not daemonize, delete the lock file, or remove a running worktree. No shell is invoked by the launcher. This does not sandbox the application, authenticate ownership, supervise detached descendants, reserve ports, or safely reclaim arbitrary processes or database files. Persistent runtime data is preserved.
+
+For recovery diagnostics, run `python3 .engineering/bin/workspace.py --repo . --branch feat/101-cards --runtime-status`. The POSIX foreground lock reports `not_initialized`, `busy`, or `idle` without creating or deleting files. Idle is not proof that detached or non-cooperative processes have exited; never use this snapshot alone to authorize cleanup or worktree removal.
+
 ## Known limitations and operational security
-Trusted repository only; local Git hooks/filters/config may execute code. No automatic dependencies or third-party hooks, no server-side fencing or authenticated agent identity, no hard protection against holders of equivalent credentials, no auto-retry of ambiguous external mutations. Cross-ref atomic push works only on supporting remotes; fail closed otherwise. Tests simulate independent clones on local bare Git, not separate physical machines. GitHub API/Actions templates need real sandbox validation, native plugin packaging and GTR/Commitlint adapters are deferred until audited. Port/database/process isolation is project-specific and manual. No automatic hotfix backport, registry migration, version freeze, status automation or task cleanup. For full production, finish the acceptance checklist in ROADMAP.md.
+Trusted repository only; local Git hooks/filters/config may execute code. No automatic dependencies or third-party hooks, no server-side fencing or authenticated agent identity, no hard protection against holders of equivalent credentials, no auto-retry of ambiguous external mutations. Cross-ref atomic push works only on supporting remotes; fail closed otherwise. Tests simulate independent clones on local bare Git, not separate physical machines. GitHub API/Actions templates need real sandbox validation, native plugin packaging and GTR/Commitlint adapters are deferred until audited. Runtime path planning, IPv4 loopback port probing and cooperative foreground execution are available; external resource cleanup, detached process supervision and application integration remain project-specific. No automatic hotfix backport, registry migration, version freeze, status automation or task cleanup. For full production, finish the acceptance checklist in ROADMAP.md.
