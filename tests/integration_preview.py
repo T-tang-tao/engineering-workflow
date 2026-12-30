@@ -1,5 +1,6 @@
-"""CI-only integration rehearsal of exact task snapshots. No remote writes."""
+"""Local integration rehearsal of exact task snapshots. No remote writes."""
 import json
+import re
 import hashlib
 import zipfile
 import subprocess
@@ -14,27 +15,47 @@ def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
 
 
+def select_integration_base(repo, spec, actual_version, acceptance):
+    """Only accept the explicitly pinned integrated base or current version HEAD."""
+    pinned = spec['integration_base']
+    refs = [spec['base'], pinned, actual_version, acceptance,
+            *(task['sha'] for task in spec['tasks'])]
+    for sha in refs:
+        if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{40}', sha):
+            raise RuntimeError('Full pinned commit SHA required')
+        if git(repo, 'rev-parse', '--verify', sha + '^{commit}') != sha:
+            raise RuntimeError('Commit pin does not identify a commit')
+    if actual_version not in (pinned, acceptance):
+        raise RuntimeError('Version base changed; refresh integration snapshot')
+
+    def ancestor(left, right):
+        return subprocess.run(['git', '-C', str(repo), 'merge-base',
+                               '--is-ancestor', left, right]).returncode == 0
+
+    if not ancestor(spec['base'], pinned) or not ancestor(pinned, actual_version):
+        raise RuntimeError('Version base changed; refresh integration snapshot')
+    for task in spec['tasks']:
+        if not ancestor(task['sha'], pinned):
+            raise RuntimeError(f"PR #{task['number']} not integrated in pinned version")
+    return actual_version
+
+
 def main():
     spec = json.loads((ROOT / 'tests/integration-preview.json').read_text())
-    base = spec['base']
+    base = spec['base']  # Original manifest-free installer, retained for migration tests.
     acceptance = git(ROOT, 'rev-parse', 'HEAD')
-    for pr in spec['tasks']:
-        ref = 'refs/heads/' + pr['branch']
-        git(ROOT, 'fetch', '--no-tags', 'origin', ref)
-        if git(ROOT, 'rev-parse', 'FETCH_HEAD') != pr['sha']:
-            raise RuntimeError(f"PR #{pr['number']} head changed; refresh reviewed pins")
     git(ROOT, 'fetch', '--no-tags', 'origin', 'refs/heads/version/v1.0.0')
-    if git(ROOT, 'rev-parse', 'FETCH_HEAD') != base:
-        raise RuntimeError('Version base changed; refresh integration snapshot')
+    current = git(ROOT, 'rev-parse', 'FETCH_HEAD')
+    integration_base = select_integration_base(ROOT, spec, current, acceptance)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / 'candidate'
-        git(ROOT, 'worktree', 'add', '--detach', str(work), base)
+        git(ROOT, 'worktree', 'add', '--detach', str(work), integration_base)
         try:
-            git(work, 'config', 'user.name', 'Integration rehearsal')
-            git(work, 'config', 'user.email', 'integration@example.invalid')
-            for pr in [*spec['tasks'], {'number': 18, 'sha': acceptance}]:
+            for pr in [{'number': 18, 'sha': acceptance}]:
                 print(f"Rehearsing PR #{pr['number']} at {pr['sha']}", flush=True)
                 subprocess.run(['git', '-C', str(work), '-c', 'commit.gpgsign=false',
+                                '-c', 'user.name=Integration rehearsal',
+                                '-c', 'user.email=integration@example.invalid',
                                 'merge', '--no-ff', '--no-edit', pr['sha']], check=True)
             print('Synthetic candidate:', git(work, 'rev-parse', 'HEAD'), flush=True)
             subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v'],

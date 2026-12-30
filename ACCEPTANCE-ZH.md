@@ -22,7 +22,7 @@
 
 ## 跨 PR 集成预演
 
-`tests/integration-preview.json` 固定七个功能 PR 的 head SHA 及版本基线。验收分支上的 CI 使用只读权限，在 runner 临时 detached worktree 中按 PR #11–#18 顺序执行 merge commit 并运行全量回归。任何 pin 或版本基线变化、冲突、测试失败都会阻止预演通过；须重新审查并刷新 pin。预演不推送任何引用，也不替代独立审核或正式版本分支的 CI。
+`tests/integration-preview.json` 固定七个已合入功能 PR 的 head SHA、旧安装基线以及集成版本 SHA。手动执行 `python3 tests/integration_preview.py`，使用临时 detached worktree 验证已合入提交的祖先关系、完整回归和候选包安装/升级/卸载。版本变化须重新核对 pin；检出当前远端版本 HEAD 时也可复验。无需新增自动 CI/CD，且已合入的任务分支可安全清理，预演不推送引用，也不替代独立审核和实际宿主验收。
 
 ## 集成冲突处理
 

@@ -36,5 +36,6 @@
       "branch": "feat/ew-001-upstream",
       "sha": "2bda9559972686cc6a9a7368adbbff908f2c0f28"
     }
-  ]
+  ],
+  "integration_base": "5d1a42b31d7dbc1d809664569a50c148f49cd19e"
 }
