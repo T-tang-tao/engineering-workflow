@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "repository": "qubernetic/git-workflow-agent-skill",
+      "revision": "b7ff56e8dcfa8f5c9869c08514f26a1c87c819d2",
+      "license": "MIT",
+      "license_path": "LICENSE",
+      "license_blob": "01fa5da31424e0609196dd4e519d50b143995b43",
+      "execution": "disabled"
+    },
+    {
+      "repository": "obra/superpowers",
+      "revision": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "license": "MIT",
+      "license_path": "LICENSE",
+      "license_blob": "abf0390320aa14406af7a520b9b0739fdda9bf08",
+      "execution": "disabled"
+    },
+    {
+      "repository": "coderabbitai/git-worktree-runner",
+      "revision": "18c0b1b8ce3ff75726d7832bc8e59b6d21543596",
+      "license": "Apache-2.0",
+      "license_path": "LICENSE.txt",
+      "license_blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "execution": "disabled"
+    },
+    {
+      "repository": "conventional-changelog/commitlint",
+      "revision": "5331ee2c899bd38152b0f0938ff5a860d59908b2",
+      "license": "MIT",
+      "license_path": "license.md",
+      "license_blob": "9f7de65293f5ea41a897cc1aefd9185ad85fecda",
+      "execution": "disabled"
+    }
+  ]
+}
