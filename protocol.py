@@ -49,20 +49,47 @@ def registry_read(repo):
     if record.get('schema') != 1: raise WorkflowError('Unsupported registry schema')
     return sha, check_registry(repo,record['config'])
 
-def register(repo, issue, version, branch):
+def register(repo, issue, version, branch, *, existing_head=None):
     issue=str(issue)
     sha, config=registry_read(repo)
     desired={'version':version,'branch':branch}
-    if issue in config['tasks']:
-        if config['tasks'][issue] != desired: raise WorkflowError('Existing task mapping cannot be changed')
+    already=issue in config['tasks']
+    if already and config['tasks'][issue]!=desired:
+        raise WorkflowError('Existing task mapping cannot be changed')
+    if already and existing_head is None:
         return {'registry_sha':sha,'task':issue,'unchanged':True}
     config['tasks'][issue]=desired
     check_registry(repo,config)
-    if remote_sha(repo,'refs/heads/'+branch):
-        raise WorkflowError('Existing unregistered branch requires explicit migration (not implemented)')
-    new=make_record(repo,{'schema':1,'config':config},parent=sha)
+    ref='refs/heads/'+branch
+    head=remote_sha(repo,ref)
+    if existing_head is None:
+        if head: raise WorkflowError('Existing unregistered branch requires explicit migration')
+    else:
+        if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',existing_head) or head!=existing_head:
+            raise WorkflowError('Existing branch HEAD differs from explicit migration SHA')
+        base_ref='refs/heads/'+config['versions'][version]
+        base=remote_sha(repo,base_ref)
+        if not base: raise WorkflowError('Version base missing')
+        fetch_commit(repo,base_ref,base)
+        fetch_commit(repo,ref,head)
+        # Conservative migration: the selected version's current head must
+        # already be in the branch history. Never merge/rebase automatically.
+        from workflow import is_ancestor
+        if not is_ancestor(repo,base,head):
+            raise WorkflowError('Existing branch must contain current version HEAD; reconcile manually')
+        if remote_sha(repo,base_ref)!=base or remote_sha(repo,ref)!=head:
+            raise WorkflowError('Migration inputs changed; inspect and retry')
+    if already:
+        if remote_sha(repo,REGISTRY)!=sha: raise WorkflowError('Registry changed; inspect and retry')
+        return {'registry_sha':sha,'task':issue,'unchanged':True,'migration_head':head}
+    payload={'schema':1,'config':config,'nonce':uuid.uuid4().hex}
+    if existing_head is not None:
+        payload['migration']={'issue':issue,'branch':branch,'head':head,'base':base}
+    new=make_record(repo,payload,parent=sha)
     cas_push(repo,REGISTRY,sha,new)
-    return {'registry_sha':new,'task':issue,'unchanged':False}
+    if existing_head is not None and (remote_sha(repo,ref)!=head or remote_sha(repo,base_ref)!=base):
+        raise WorkflowError('Registry migration committed but refs changed; inspect mapping before proceeding')
+    return {'registry_sha':new,'task':issue,'unchanged':False,**({'migration_head':head} if existing_head is not None else {})}
 
 def handoff(repo, issue, claim_sha, recipient, notes):
     _, config=registry_read(repo); plan=resolve(repo,config,issue=str(issue))
@@ -78,6 +105,10 @@ def handoff(repo, issue, claim_sha, recipient, notes):
     if record.get('published'): payload['published']=record['published']
     new=make_record(repo,payload,parent=current)
     cas_push(repo,ref,current,new)
+    # Handoff cannot lease an unchanged task ref. Detect an out-of-band
+    # change without rolling back a potentially completed ownership transfer.
+    if remote_sha(repo,'refs/heads/'+plan['branch'])!=head:
+        raise WorkflowError('Handoff record updated but task checkpoint changed; inspect status before recovery')
     return {'claim_sha':new,**payload}
 
 def validate_pr(repo, issue, head, base, claim_sha):
@@ -90,3 +121,42 @@ def validate_pr(repo, issue, head, base, claim_sha):
     if remote_sha(repo,REGISTRY)!=revision or remote_sha(repo,claim_ref(issue))!=current:
         raise WorkflowError('Registry or claim changed; revalidate')
     return {'valid':True,'task':str(issue),'head':head,'head_sha':head_sha,'base':base,'registry_sha':revision,'claim_sha':current,'enforcement':'advisory-only'}
+
+
+def recover_claim(repo, issue, claim_sha, checkpoint, recipient, notes, *, confirmed=False):
+    """Explicit operator recovery from a reviewed remote checkpoint, no old host needed."""
+    if not confirmed:
+        raise WorkflowError('Confirm old executor has stopped and accept loss of unpublished work')
+    for value in (claim_sha, checkpoint):
+        if not isinstance(value,str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',value):
+            raise WorkflowError('Full claim and checkpoint SHA required')
+    rev,config=registry_read(repo)
+    plan=resolve(repo,config,issue=str(issue))
+    ref=claim_ref(issue)
+    current,record=read_record(repo,ref)
+    if current!=claim_sha or record.get('issue')!=str(issue):
+        raise WorkflowError('Claim changed or invalid')
+    owner=record.get('owner')
+    if not isinstance(owner,str) or not owner.strip() or not recipient.strip() or recipient==owner or not notes.strip():
+        raise WorkflowError('Distinct recipient and recovery notes required')
+    published=record.get('published')
+    handoff_record=record.get('handoff')
+    known=(published or {}).get('head') or (handoff_record or {}).get('checkpoint')
+    if known!=checkpoint or (published and published.get('base')!=plan['base']):
+        raise WorkflowError('Checkpoint differs from authorized remote record')
+    task_ref='refs/heads/'+plan['branch']
+    if remote_sha(repo,task_ref)!=checkpoint:
+        raise WorkflowError('Remote task differs from reviewed checkpoint')
+    fetch_commit(repo,task_ref,checkpoint)
+    if (remote_sha(repo,REGISTRY)!=rev or remote_sha(repo,task_ref)!=checkpoint or
+            remote_sha(repo,ref)!=current):
+        raise WorkflowError('Recovery snapshot changed; inspect before retry')
+    payload={**record,'owner':recipient,'nonce':uuid.uuid4().hex,
+             'handoff':{'from':owner,'checkpoint':checkpoint,'notes':notes,
+                        'previous_claim':current,'kind':'operator-recovery'}}
+    new=make_record(repo,payload,parent=current)
+    cas_push(repo,ref,current,new)
+    if (remote_sha(repo,task_ref)!=checkpoint or remote_sha(repo,REGISTRY)!=rev or
+            remote_sha(repo,ref)!=new):
+        raise WorkflowError('Recovery claim updated but remote snapshot changed; inspect status')
+    return {'claim_sha':new,**payload}

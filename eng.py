@@ -97,7 +97,11 @@ def release(repo, issue, sha):
     # The SHA is a compare-and-swap version, NOT an authentication secret.
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',sha): raise WorkflowError('Invalid claim SHA')
     ref=claim_ref(issue)
-    if remote_sha(repo,ref)!=sha: raise WorkflowError('Claim changed or missing; refusing release')
+    from protocol import read_record
+    current,record=read_record(repo,ref)
+    if current!=sha or record.get('issue')!=str(issue): raise WorkflowError('Claim changed or invalid; refusing release')
+    if 'published' in record or 'handoff' in record:
+        raise WorkflowError('Preserve published/handoff checkpoint; use explicit handoff or maintainer recovery after acceptance')
     git(repo,'push','--no-follow-tags',f'--force-with-lease={ref}:{sha}','origin',f':{ref}')
     return {'released':ref}
 
@@ -128,7 +132,7 @@ def start(repo, plan, path, claim_sha=None):
 
 def main():
     from protocol import registry_init, registry_read, register, handoff, validate_pr
-    from workflow import version_create, claim_status, resume, publish, register_issue, create_issue, open_pr, verify_version
+    from workflow import version_create, claim_status, resume, publish, register_issue, create_issue, open_pr, verify_version, migrate_issue, promote_local
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--repo',default='.')
     sub=p.add_subparsers(dest='cmd',required=True)
     for name in ('resolve','start'):
@@ -140,12 +144,15 @@ def main():
     a=sub.add_parser('registry-init'); a.add_argument('--config',required=True)
     sub.add_parser('registry-show')
     a=sub.add_parser('register'); a.add_argument('--issue',required=True); a.add_argument('--version',required=True); a.add_argument('--branch',required=True)
+    a=sub.add_parser('register-existing'); a.add_argument('--issue',required=True); a.add_argument('--version',required=True); a.add_argument('--branch',required=True); a.add_argument('--head-sha',required=True); a.add_argument('--confirm-stopped',action='store_true',required=True)
+    a=sub.add_parser('promote-local'); a.add_argument('--issue',required=True); a.add_argument('--version',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--head-sha',required=True); a.add_argument('--path',required=True); a.add_argument('--confirm-stopped',action='store_true',required=True)
     a=sub.add_parser('claim'); a.add_argument('--issue',required=True); a.add_argument('--owner',required=True)
     a=sub.add_parser('release'); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--confirm',action='store_true',required=True)
     a=sub.add_parser('handoff'); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--recipient',required=True); a.add_argument('--notes',required=True); a.add_argument('--confirm-stopped',action='store_true',required=True)
     a=sub.add_parser('validate-pr'); a.add_argument('--issue',required=True); a.add_argument('--head',required=True); a.add_argument('--base',required=True); a.add_argument('--claim-sha',required=True)
     a=sub.add_parser('version-create'); a.add_argument('--version',required=True); a.add_argument('--source',required=True); a.add_argument('--branch')
     a=sub.add_parser('version-verify'); a.add_argument('--version',required=True)
+    a=sub.add_parser('recover-claim'); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True); a.add_argument('--checkpoint',required=True); a.add_argument('--recipient',required=True); a.add_argument('--notes',required=True); a.add_argument('--confirm-stopped-and-unpublished-loss',action='store_true',required=True)
     a=sub.add_parser('status'); a.add_argument('--issue',required=True)
     for name in ('resume','publish','pr-open'):
         a=sub.add_parser(name); a.add_argument('--issue',required=True); a.add_argument('--claim-sha',required=True)
@@ -164,6 +171,8 @@ def main():
             _,config=registry_read(r)
             result=resolve(r,config,issue=args.issue,branch=args.branch,local=args.local,version=args.version)
             if args.cmd=='start': result=start(r,result,args.path,args.claim_sha)
+        elif args.cmd=='register-existing': result=migrate_issue(r,args.issue,args.version,args.branch,args.head_sha)
+        elif args.cmd=='promote-local': result=promote_local(r,args.issue,args.version,args.claim_sha,args.head_sha,args.path)
         elif args.cmd=='claim':
             _,config=registry_read(r); resolve(r,config,issue=args.issue); result=claim(r,args.issue,args.owner)
         elif args.cmd=='release': result=release(r,args.issue,args.claim_sha)
@@ -173,6 +182,9 @@ def main():
             result=verify_version(r,args.version)
             if not result['all_integrated']:
                 print(json.dumps(result,ensure_ascii=False,indent=2)); return 1
+        elif args.cmd=='recover-claim':
+            from protocol import recover_claim
+            result=recover_claim(r,args.issue,args.claim_sha,args.checkpoint,args.recipient,args.notes,confirmed=args.confirm_stopped_and_unpublished_loss)
         elif args.cmd=='status': result=claim_status(r,args.issue)
         elif args.cmd=='resume': result=resume(r,args.issue,args.claim_sha)
         elif args.cmd=='publish': result=publish(r,args.issue,args.claim_sha)
